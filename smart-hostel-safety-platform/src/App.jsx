@@ -78,7 +78,7 @@ export default function App() {
   const [studentS,    setStudentS]    = useState("home");
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  const handleLogin  = (r, name, token, userObj) => login(r, name, token, userObj);
+  const handleLogin  = (r, name, token, refreshToken, userObj) => login(r, name, token, refreshToken, userObj);
   const handleLogout = () => { logout(); setAdminS("dashboard"); setWardenS("dashboard"); setStudentS("home"); };
 
   const currentTitle   = role==="admin"?ADMIN_TITLES[adminS]:role==="warden"?WARDEN_TITLES[wardenS]:STUDENT_TITLES[studentS];

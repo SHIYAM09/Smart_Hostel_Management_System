@@ -7,7 +7,7 @@ const MAIN_BASE_URL = import.meta.env.VITE_MAIN_API_URL || LIVE_BACKEND_URL;
 
 export const authApi = axios.create({
   baseURL: AUTH_BASE_URL,
-  timeout: 15000,
+  timeout: 60000,
   headers: {
     "Content-Type": "application/json",
   },
@@ -15,7 +15,7 @@ export const authApi = axios.create({
 
 export const mainApi = axios.create({
   baseURL: MAIN_BASE_URL,
-  timeout: 15000,
+  timeout: 60000,
   headers: {
     "Content-Type": "application/json",
   },
@@ -71,6 +71,10 @@ authApi.interceptors.response.use((res) => res, handleResponseError);
 mainApi.interceptors.response.use((res) => res, handleResponseError);
 
 export const authService = {
+  warmUp: () => {
+    const healthUrl = `${AUTH_BASE_URL.replace(/\/api\/v1\/?$/, "")}/actuator/health`;
+    return axios.get(healthUrl, { timeout: 60000 }).catch(() => {});
+  },
   register: async (userData) => {
     const res = await authApi.post("/auth/register", userData);
     return res.data;

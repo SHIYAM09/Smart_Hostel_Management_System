@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Activity,
   AlertCircle,
   Droplets,
+  GraduationCap,
   Lock,
   Mail,
   Shield,
@@ -13,12 +14,88 @@ import { authService } from "../../services/api";
 import { getSanitizedUsername } from "../../utils/userUtils";
 import ForgotPasswordModal from "../../components/auth/ForgotPasswordModal";
 
+const DEMO_ACCOUNTS = [
+  {
+    id: "student",
+    label: "Student",
+    username: "student",
+    email: "student@smart-hostel.com",
+    password: "student123",
+    icon: GraduationCap,
+    colorClass:
+      "bg-cyan-50 text-cyan-700 border-cyan-200 hover:bg-cyan-100 hover:border-cyan-300 focus:ring-cyan-400",
+    ringClass: "ring-2 ring-cyan-400 bg-cyan-100",
+  },
+  {
+    id: "warden",
+    label: "Warden",
+    username: "warden",
+    email: "warden@smart-hostel.com",
+    password: "warden123",
+    icon: UserCheck,
+    colorClass:
+      "bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100 hover:border-blue-300 focus:ring-blue-400",
+    ringClass: "ring-2 ring-blue-400 bg-blue-100",
+  },
+  {
+    id: "admin",
+    label: "Admin",
+    username: "admin",
+    email: "admin@smart-hostel.com",
+    password: "admin123",
+    icon: Shield,
+    colorClass:
+      "bg-violet-50 text-violet-700 border-violet-200 hover:bg-violet-100 hover:border-violet-300 focus:ring-violet-400",
+    ringClass: "ring-2 ring-violet-400 bg-violet-100",
+  },
+];
+
 export default function Login({ onLogin, onRegister }) {
   const [usernameOrEmail, setUsernameOrEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [activeDemoRole, setActiveDemoRole] = useState(null);
   const [error, setError] = useState("");
   const [isForgotModalOpen, setIsForgotModalOpen] = useState(false);
+
+  // Silently wake up the backend on page load to avoid cold-start delays
+  useEffect(() => {
+    authService.warmUp();
+  }, []);
+
+  const completeAuthSession = (response, identifier) => {
+    const authData = response.data || response;
+    const rawRoles = authData.roles || (authData.role ? [authData.role] : []);
+    const rawRole = Array.isArray(rawRoles) && rawRoles.length > 0 ? rawRoles[0] : "student";
+    const role = String(rawRole).toLowerCase().replace("role_", "");
+    const rawUsername = authData.username || (identifier.includes("@") ? identifier.split("@")[0] : identifier);
+    const username = getSanitizedUsername(rawUsername, "User");
+    const name = getSanitizedUsername(authData.fullName || authData.name || username, username);
+    const phone = authData.phone || "";
+    const email = authData.email || (identifier.includes("@") ? identifier : "");
+
+    const userPayload = { ...authData, role, fullName: name, name, username, email, phone };
+
+    if (authData.accessToken) {
+      localStorage.setItem("token", authData.accessToken);
+    }
+    if (authData.refreshToken) {
+      localStorage.setItem("refreshToken", authData.refreshToken);
+    }
+    localStorage.setItem("user", JSON.stringify(userPayload));
+
+    onLogin(role, name, authData.accessToken, authData.refreshToken, userPayload);
+  };
+
+  const authenticate = async (identifier, secret) => {
+    const response = await authService.login(identifier, secret);
+    if (response && (response.success || response.data)) {
+      completeAuthSession(response, identifier);
+      return true;
+    }
+    setError(response?.message || "Invalid credentials. Please verify your username/email and password.");
+    return false;
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -28,41 +105,68 @@ export default function Login({ onLogin, onRegister }) {
       return;
     }
     setLoading(true);
+    setActiveDemoRole(null);
 
     try {
-      const response = await authService.login(usernameOrEmail.trim(), password);
-      if (response && (response.success || response.data)) {
-        const authData = response.data || response;
-        const rawRoles = authData.roles || (authData.role ? [authData.role] : []);
-        const rawRole = (Array.isArray(rawRoles) && rawRoles.length > 0) ? rawRoles[0] : "student";
-        const role = String(rawRole).toLowerCase().replace("role_", "");
-        const rawUsername = authData.username || (usernameOrEmail.includes("@") ? usernameOrEmail.split("@")[0] : usernameOrEmail);
-        const username = getSanitizedUsername(rawUsername, "User");
-        const name = getSanitizedUsername(authData.fullName || authData.name || username, username);
-        const phone = authData.phone || "";
-        const email = authData.email || (usernameOrEmail.includes("@") ? usernameOrEmail : "");
-
-        const userPayload = { ...authData, role, fullName: name, name: name, username: username, email: email, phone: phone };
-
-        if (authData.accessToken) {
-          localStorage.setItem("token", authData.accessToken);
-        }
-        if (authData.refreshToken) {
-          localStorage.setItem("refreshToken", authData.refreshToken);
-        }
-        localStorage.setItem("user", JSON.stringify(userPayload));
-
-        onLogin(role, name, authData.accessToken, authData.refreshToken, userPayload);
-        setLoading(false);
-        return;
-      } else {
-        setError(response?.message || "Invalid credentials. Please verify your username/email and password.");
-      }
+      await authenticate(usernameOrEmail.trim(), password);
     } catch (err) {
-      const msg = err.response?.data?.message || err.response?.data?.errors?.[0] || (!err.response ? "Backend server is connecting. Please wait a moment and try signing in again." : "Invalid username/email or password.");
+      const msg =
+        err.response?.data?.message ||
+        err.response?.data?.errors?.[0] ||
+        (!err.response
+          ? "Backend server is connecting. Please wait a moment and try signing in again."
+          : "Invalid username/email or password.");
       setError(msg);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleDemoLogin = async (account) => {
+    if (loading) return;
+    setError("");
+    setUsernameOrEmail(account.username);
+    setPassword(account.password);
+    setActiveDemoRole(account.id);
+    setLoading(true);
+
+    try {
+      await authenticate(account.username, account.password);
+    } catch (err) {
+      // Auto-provision the demo student account if not yet seeded in MongoDB
+      if (account.id === "student" && err.response) {
+        try {
+          const regResponse = await authService.register({
+            username: account.username,
+            email: account.email,
+            phone: "9876543210",
+            yearOfStudy: 3,
+            department: "Computer Science",
+            password: account.password,
+            role: "STUDENT",
+          });
+          if (regResponse && (regResponse.success || regResponse.data)) {
+            completeAuthSession(regResponse, account.username);
+            return;
+          }
+        } catch (regErr) {
+          const regMsg =
+            regErr.response?.data?.message ||
+            "Demo student sign-in failed. Please verify your database connection.";
+          setError(regMsg);
+          return;
+        }
+      }
+      const msg =
+        err.response?.data?.message ||
+        err.response?.data?.errors?.[0] ||
+        (!err.response
+          ? "Backend server is connecting. Please wait a moment and try signing in again."
+          : `Demo ${account.label} account not found. Please verify seeded users in MongoDB.`);
+      setError(msg);
+    } finally {
+      setLoading(false);
+      setActiveDemoRole(null);
     }
   };
 
@@ -198,7 +302,49 @@ export default function Login({ onLogin, onRegister }) {
               </button>
             </form>
 
-            <div className="mt-6 text-center text-xs text-gray-500">
+            {/* Compact interactive demo icons for all three roles */}
+            <div className="mt-5 pt-4 border-t border-gray-100">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
+                  Demo Access
+                </span>
+                <div className="flex items-center gap-2.5">
+                  {DEMO_ACCOUNTS.map((account) => {
+                    const Icon = account.icon;
+                    const isSpinning = loading && activeDemoRole === account.id;
+                    return (
+                      <button
+                        key={account.id}
+                        type="button"
+                        disabled={loading}
+                        onClick={() => handleDemoLogin(account)}
+                        title={`Demo sign in as ${account.label} (${account.username})`}
+                        aria-label={`Demo sign in as ${account.label}`}
+                        className="group flex flex-col items-center gap-1 focus:outline-none disabled:opacity-60 disabled:pointer-events-none"
+                      >
+                        <span
+                          className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-all duration-200 group-hover:-translate-y-0.5 group-hover:shadow-sm group-active:scale-90 group-focus-visible:ring-2 ${account.colorClass} ${isSpinning ? account.ringClass : ""}`}
+                        >
+                          {isSpinning ? (
+                            <span className="w-4 h-4 border-2 border-current/30 border-t-current rounded-full animate-spin" />
+                          ) : (
+                            <Icon
+                              size={16}
+                              className="transition-transform duration-200 group-hover:scale-110"
+                            />
+                          )}
+                        </span>
+                        <span className="text-[10px] font-semibold text-gray-500 group-hover:text-gray-800 transition-colors">
+                          {account.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 text-center text-xs text-gray-500">
               Don't have an account?{" "}
               <button
                 type="button"
