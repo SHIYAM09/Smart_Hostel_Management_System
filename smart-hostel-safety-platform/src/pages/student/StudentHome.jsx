@@ -17,13 +17,13 @@ import { AnimatedCounter } from "../../components/common/AnimatedCounter";
 
 import { useAuth } from "../../hooks/useAuth";
 import { getSanitizedUsername } from "../../utils/userUtils";
+import { studentService } from "../../services/studentService";
 
 export default function StudentHome({ onNav }) {
   const {
     complaints,
     leaveRequests,
     attendance,
-    messData,
     dashboardMetrics,
     weeklyMessMenu,
     refreshDashboard,
@@ -39,6 +39,25 @@ export default function StudentHome({ onNav }) {
     refreshComplaints();
     refreshLeaveRequests();
     refreshMessMenu();
+
+    studentService.getProfile().then((profile) => {
+      if (profile && typeof profile === "object") {
+        try {
+          const saved = JSON.parse(localStorage.getItem("user") || "{}");
+          const merged = {
+            ...saved,
+            studentId: profile.id || saved.studentId,
+            fullName: profile.fullName || saved.fullName,
+            roomNumber: profile.roomNumber || saved.roomNumber,
+            hostelBlock: profile.hostelBlock || saved.hostelBlock,
+            rollNumber: profile.rollNumber || saved.rollNumber,
+            department: profile.department || saved.department,
+          };
+          localStorage.setItem("user", JSON.stringify(merged));
+          window.dispatchEvent(new Event("userProfileUpdated"));
+        } catch {}
+      }
+    });
   }, [refreshDashboard, refreshAttendance, refreshComplaints, refreshLeaveRequests, refreshMessMenu]);
 
   const { userName } = useAuth();
@@ -47,7 +66,7 @@ export default function StudentHome({ onNav }) {
 
   const pct = attendance && attendance.length > 0
     ? Math.round((attendance.filter((r) => String(r.status).toLowerCase() === "present").length / attendance.length) * 100)
-    : 0;
+    : (dashboardMetrics?.todayAttendanceRate ?? 0);
 
   const openComplaintsCount = complaints.length
     ? complaints.filter((c) => String(c.status).toLowerCase() !== "resolved").length

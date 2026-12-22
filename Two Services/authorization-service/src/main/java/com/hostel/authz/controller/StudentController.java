@@ -36,7 +36,12 @@ public class StudentController {
     @PutMapping("/{id}")
     @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN', 'STUDENT')")
     @Operation(summary = "Update Student Profile", description = "Updates student details by ID.")
-    public ResponseEntity<ApiResponse<StudentDto>> updateStudent(@PathVariable("id") String id, @RequestBody StudentDto dto) {
+    public ResponseEntity<ApiResponse<StudentDto>> updateStudent(@PathVariable("id") String id, @RequestBody StudentDto dto, Authentication authentication) {
+        if (authentication != null && isStudentOnly(authentication)) {
+            hostelService.assertStudentOwnsIdentifier(authentication.getName(), id);
+            StudentDto updated = hostelService.updateMyProfile(authentication.getName(), dto);
+            return ResponseEntity.ok(ApiResponse.success("Student profile updated successfully", updated));
+        }
         StudentDto updated = hostelService.updateStudent(id, dto);
         return ResponseEntity.ok(ApiResponse.success("Student profile updated successfully", updated));
     }
@@ -45,9 +50,7 @@ public class StudentController {
     @PreAuthorize("hasRole('STUDENT')")
     @Operation(summary = "Update Current Student Profile", description = "Updates profile details for the currently logged-in student.")
     public ResponseEntity<ApiResponse<StudentDto>> updateMyProfile(@RequestBody StudentDto dto, Authentication authentication) {
-        StudentDto currentStudent = hostelService.getStudentByUsername(authentication.getName());
-        String id = currentStudent != null && currentStudent.getId() != null ? String.valueOf(currentStudent.getId()) : "me";
-        StudentDto updated = hostelService.updateStudent(id, dto);
+        StudentDto updated = hostelService.updateMyProfile(authentication.getName(), dto);
         return ResponseEntity.ok(ApiResponse.success("Profile updated successfully", updated));
     }
 
@@ -63,14 +66,16 @@ public class StudentController {
     @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN', 'STUDENT')")
     @Operation(summary = "Get Student by ID", description = "Retrieves student record details by ID.")
     public ResponseEntity<ApiResponse<StudentDto>> getStudentById(@PathVariable("id") String id, Authentication authentication) {
-        if (authentication != null && authentication.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_STUDENT")) && authentication.getAuthorities().stream().noneMatch(a -> a.getAuthority().equals("ROLE_ADMIN") || a.getAuthority().equals("ROLE_WARDEN"))) {
-            StudentDto currentStudent = hostelService.getStudentByUsername(authentication.getName());
-            if (currentStudent != null && currentStudent.getUserId() != null && !String.valueOf(currentStudent.getUserId()).equals(id)) {
-                return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                        .body(ApiResponse.error("Access denied: You can only view your own student profile"));
-            }
+        if (authentication != null && isStudentOnly(authentication)) {
+            hostelService.assertStudentOwnsIdentifier(authentication.getName(), id);
+            return ResponseEntity.ok(ApiResponse.success("Student details retrieved", hostelService.getStudentByUsername(authentication.getName())));
         }
         return ResponseEntity.ok(ApiResponse.success("Student details retrieved", hostelService.getStudentById(id)));
+    }
+
+    private boolean isStudentOnly(Authentication authentication) {
+        return authentication.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_STUDENT")) &&
+               authentication.getAuthorities().stream().noneMatch(a -> a.getAuthority().equals("ROLE_ADMIN") || a.getAuthority().equals("ROLE_WARDEN"));
     }
 
     @GetMapping("/me")

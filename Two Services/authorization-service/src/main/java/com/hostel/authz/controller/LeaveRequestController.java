@@ -29,14 +29,8 @@ public class LeaveRequestController {
     @Operation(summary = "Apply for Leave", description = "Submits a new leave request for warden approval.")
     public ResponseEntity<ApiResponse<LeaveRequestDto>> applyLeave(@Valid @RequestBody LeaveRequestDto dto, Authentication authentication) {
         if (authentication != null) {
-            StudentDto currentStudent = hostelService.getStudentByUsername(authentication.getName());
-            if (currentStudent != null) {
-                dto.setStudentId(currentStudent.getUserId() != null ? currentStudent.getUserId() : currentStudent.getId() != null ? (long) Math.abs(currentStudent.getId().hashCode()) : null);
-                dto.setStudentName(currentStudent.getFullName() != null ? currentStudent.getFullName() : authentication.getName());
-                if (dto.getRoomNumber() == null || dto.getRoomNumber().isBlank()) {
-                    dto.setRoomNumber(currentStudent.getRoomNumber());
-                }
-            }
+            dto.setStudentId(null);
+            dto.setStudentName(null);
         }
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.success("Leave application submitted successfully", hostelService.applyLeave(dto)));
@@ -50,19 +44,30 @@ public class LeaveRequestController {
         return ResponseEntity.ok(ApiResponse.success("Leave status updated", hostelService.updateLeaveStatus(id, status, remarks)));
     }
 
+    @GetMapping("/{id}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN', 'STUDENT')")
+    @Operation(summary = "Get Leave Request by ID", description = "Retrieves a single leave request with ownership verification.")
+    public ResponseEntity<ApiResponse<LeaveRequestDto>> getLeaveRequestById(@PathVariable("id") String id, Authentication authentication) {
+        LeaveRequestDto leave = hostelService.getLeaveRequestById(id);
+        if (authentication != null && isStudentOnly(authentication)) {
+            String recordStudentId = leave.getStudentId() != null ? String.valueOf(leave.getStudentId()) : null;
+            if (!hostelService.isStudentOwnerOfRecord(authentication.getName(), recordStudentId)) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                        .body(ApiResponse.error("Access denied: You can only view your own leave requests"));
+            }
+        }
+        return ResponseEntity.ok(ApiResponse.success("Leave request retrieved", leave));
+    }
+
     @GetMapping("/student/{studentId}")
     @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN', 'STUDENT')")
     @Operation(summary = "Get Leave Requests by Student", description = "Retrieves leave requests for a specific student.")
     public ResponseEntity<ApiResponse<List<LeaveRequestDto>>> getLeaveRequestsByStudent(@PathVariable("studentId") String studentId, Authentication authentication) {
         if (authentication != null && isStudentOnly(authentication)) {
-            StudentDto currentStudent = hostelService.getStudentByUsername(authentication.getName());
-            if (currentStudent != null) {
-                return ResponseEntity.ok(ApiResponse.success("Student leave requests retrieved", hostelService.getLeaveRequestsByStudent(currentStudent.getUserId())));
-            }
+            hostelService.assertStudentOwnsIdentifier(authentication.getName(), studentId);
+            return ResponseEntity.ok(ApiResponse.success("Student leave requests retrieved", hostelService.getLeaveRequestsForAuthenticatedStudent(authentication.getName())));
         }
-        Long numericId = null;
-        try { numericId = Long.parseLong(studentId); } catch (Exception ignored) {}
-        return ResponseEntity.ok(ApiResponse.success("Student leave requests retrieved", hostelService.getLeaveRequestsByStudent(numericId)));
+        return ResponseEntity.ok(ApiResponse.success("Student leave requests retrieved", hostelService.getLeaveRequestsByStudentId(studentId)));
     }
 
     @GetMapping
@@ -70,10 +75,7 @@ public class LeaveRequestController {
     @Operation(summary = "Get All Leave Requests", description = "Retrieves all student leave applications.")
     public ResponseEntity<ApiResponse<List<LeaveRequestDto>>> getAllLeaveRequests(Authentication authentication) {
         if (authentication != null && isStudentOnly(authentication)) {
-            StudentDto currentStudent = hostelService.getStudentByUsername(authentication.getName());
-            if (currentStudent != null) {
-                return ResponseEntity.ok(ApiResponse.success("Leave requests retrieved", hostelService.getLeaveRequestsByStudent(currentStudent.getUserId())));
-            }
+            return ResponseEntity.ok(ApiResponse.success("Leave requests retrieved", hostelService.getLeaveRequestsForAuthenticatedStudent(authentication.getName())));
         }
         return ResponseEntity.ok(ApiResponse.success("All leave requests retrieved", hostelService.getAllLeaveRequests()));
     }

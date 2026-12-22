@@ -146,6 +146,13 @@ public class AuthorizationController {
         data.put("roles", List.of(roleName));
         data.put("userId", user != null && user.getId() != null ? user.getId() : Math.abs(username.hashCode()));
         data.put("studentId", student != null && student.getId() != null ? student.getId() : Math.abs(username.hashCode()));
+        if (student != null) {
+            data.put("numericUserId", student.getUserId());
+            data.put("roomNumber", student.getRoomNumber());
+            data.put("hostelBlock", student.getHostelBlock());
+            data.put("department", student.getDepartment());
+            data.put("yearOfStudy", student.getYearOfStudy());
+        }
 
         return ResponseEntity.ok(ApiResponse.success("User registered successfully", data));
     }
@@ -210,6 +217,22 @@ public class AuthorizationController {
 
         String accessToken = jwtUtil.generateToken(username, List.of(roleName));
 
+        Student matchedStudent = null;
+        if ("ROLE_STUDENT".equalsIgnoreCase(roleName) && studentRepository != null) {
+            try {
+                if (user.getId() != null) {
+                    matchedStudent = studentRepository.findByUserId((long) Math.abs(user.getId().hashCode())).orElse(null);
+                }
+                if (matchedStudent == null && !email.isBlank()) {
+                    matchedStudent = studentRepository.findByEmailIgnoreCase(email).orElse(null);
+                }
+                if (matchedStudent == null && !username.isBlank()) {
+                    matchedStudent = studentRepository.findByRollNumberIgnoreCase(username).orElse(null);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
         Map<String, Object> data = new HashMap<>();
         data.put("accessToken", accessToken);
         data.put("refreshToken", accessToken);
@@ -221,7 +244,17 @@ public class AuthorizationController {
         data.put("role", roleStr);
         data.put("roles", List.of(roleName));
         data.put("userId", user.getId() != null ? user.getId() : Math.abs(username.hashCode()));
-        data.put("studentId", user.getId() != null ? user.getId() : Math.abs(username.hashCode()));
+        if (matchedStudent != null) {
+            data.put("studentId", matchedStudent.getId());
+            data.put("numericUserId", matchedStudent.getUserId());
+            data.put("roomNumber", matchedStudent.getRoomNumber());
+            data.put("hostelBlock", matchedStudent.getHostelBlock());
+            data.put("rollNumber", matchedStudent.getRollNumber());
+            data.put("department", matchedStudent.getDepartment());
+            data.put("yearOfStudy", matchedStudent.getYearOfStudy());
+        } else {
+            data.put("studentId", user.getId() != null ? user.getId() : Math.abs(username.hashCode()));
+        }
 
         return ResponseEntity.ok(ApiResponse.success("Login successful", data));
     }

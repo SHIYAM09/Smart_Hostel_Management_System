@@ -9,10 +9,8 @@ import { Button } from "../../components/common/Button";
 
 import { useAuth } from "../../hooks/useAuth";
 
-const STUDENT_ID = "S001";
-
 export default function StudentLeave() {
-  const { leaveRequests, students, addLeaveRequest, refreshLeaveRequests } = useHostel();
+  const { leaveRequests, addLeaveRequest, refreshLeaveRequests } = useHostel();
 
   useEffect(() => {
     refreshLeaveRequests();
@@ -36,24 +34,23 @@ export default function StudentLeave() {
     return !Object.keys(e).length;
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!validate()) return;
     setLoading(true);
-    const activeStudent = (students || []).find((s) => s.name === userName || s.fullName === userName) || (students && students[0]);
-    const studentRoom = activeStudent?.room || activeStudent?.roomNumber || "D-214";
-    setTimeout(() => {
-      addLeaveRequest({
-        studentId: STUDENT_ID,
-        studentName: userName || "Student User",
-        room: studentRoom,
+    const activeUser = (() => { try { return JSON.parse(localStorage.getItem("user")) || {}; } catch { return {}; } })();
+    try {
+      await addLeaveRequest({
+        studentName: activeUser.fullName || userName || "",
+        room: activeUser.roomNumber || activeUser.room || "",
         fromDate: form.fromDate,
         toDate: form.toDate,
         reason: form.reason.trim(),
       });
       setForm({ fromDate: "", toDate: "", reason: "" });
       setModal(false);
+    } finally {
       setLoading(false);
-    }, 400);
+    }
   };
 
   return (

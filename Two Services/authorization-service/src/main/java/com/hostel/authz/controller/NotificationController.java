@@ -41,13 +41,11 @@ public class NotificationController {
     public ResponseEntity<ApiResponse<List<Notification>>> getAllNotifications(Authentication authentication) {
         List<Notification> all = hostelService.getAllNotifications();
         if (authentication != null && isStudentOnly(authentication)) {
-            StudentDto currentStudent = hostelService.getStudentByUsername(authentication.getName());
-            Long currentUserId = currentStudent != null ? currentStudent.getUserId() : null;
             all = all.stream().filter(n -> {
-                if (n.getForRole() == null || "all".equalsIgnoreCase(n.getForRole()) || "student".equalsIgnoreCase(n.getForRole())) {
-                    return true;
+                if (n.getUserId() != null && !n.getUserId().isBlank()) {
+                    return hostelService.isStudentOwnerOfRecord(authentication.getName(), n.getUserId());
                 }
-                return n.getUserId() != null && currentUserId != null && n.getUserId().equals(currentUserId);
+                return n.getForRole() == null || "all".equalsIgnoreCase(n.getForRole()) || "student".equalsIgnoreCase(n.getForRole());
             }).collect(Collectors.toList());
         }
         return ResponseEntity.ok(ApiResponse.success("Notifications retrieved", all));
@@ -57,14 +55,10 @@ public class NotificationController {
     @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN', 'STUDENT')")
     @Operation(summary = "Get User Notifications", description = "Retrieves all notifications for a specific user ID.")
     public ResponseEntity<ApiResponse<List<Notification>>> getNotificationsForUser(@PathVariable("userId") Long userId, Authentication authentication) {
-        Long targetId = userId;
         if (authentication != null && isStudentOnly(authentication)) {
-            StudentDto currentStudent = hostelService.getStudentByUsername(authentication.getName());
-            if (currentStudent != null && currentStudent.getUserId() != null) {
-                targetId = currentStudent.getUserId();
-            }
+            hostelService.assertStudentOwnsIdentifier(authentication.getName(), String.valueOf(userId));
         }
-        return ResponseEntity.ok(ApiResponse.success("Notifications retrieved", hostelService.getNotificationsForUser(targetId)));
+        return ResponseEntity.ok(ApiResponse.success("Notifications retrieved", hostelService.getNotificationsForUser(userId)));
     }
 
     @PutMapping("/{id}/read")
@@ -76,7 +70,7 @@ public class NotificationController {
     }
 
     @DeleteMapping("/{id}")
-    @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN', 'STUDENT')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN')")
     @Operation(summary = "Delete Notification", description = "Deletes a notification by ID.")
     public ResponseEntity<ApiResponse<Void>> deleteNotification(@PathVariable("id") String id) {
         hostelService.deleteNotification(id);
@@ -84,7 +78,7 @@ public class NotificationController {
     }
 
     @DeleteMapping
-    @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN', 'STUDENT')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN')")
     @Operation(summary = "Clear All Notifications", description = "Deletes all notifications.")
     public ResponseEntity<ApiResponse<Void>> clearAllNotifications() {
         hostelService.deleteAllNotifications();

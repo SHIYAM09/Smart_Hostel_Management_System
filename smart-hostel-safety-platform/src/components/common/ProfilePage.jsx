@@ -77,6 +77,7 @@ export default function ProfilePage({ roleKey = "student", gradient = "from-blue
 
   useEffect(() => {
     let isMounted = true;
+    setProfile(getSavedUser());
     const fetchLiveProfile = async () => {
       try {
         let apiData = null;
@@ -94,12 +95,6 @@ export default function ProfilePage({ roleKey = "student", gradient = "from-blue
             return (w.id && (String(w.id) === String(apiData.id) || String(w.rawId) === String(apiData.id))) ||
               (wName && currentLoggedName && (wName === currentLoggedName || wName.includes(currentLoggedName) || currentLoggedName.includes(wName)));
           }) || (isWarden ? (wardens && wardens[0] ? wardens[0] : null) : null);
-
-          const matchedStudent = (students || []).find(s =>
-            (s.id && String(s.id) === String(apiData?.id)) ||
-            (s.rollNo && apiData?.rollNumber && String(s.rollNo) === String(apiData.rollNumber)) ||
-            (s.name && currentLoggedName && s.name.toLowerCase() === currentLoggedName)
-          );
 
           const liveName = isAdmin ? (apiData.fullName || apiData.name || "Shanavaaz A") : getSanitizedUsername(apiData, (matchedWarden ? (matchedWarden.name || matchedWarden.fullName) : (isWarden ? "Surya R" : "Student User")));
 
@@ -127,7 +122,7 @@ export default function ProfilePage({ roleKey = "student", gradient = "from-blue
             ? "Hostel Administration"
             : (isWarden ? "Warden" : (apiData.department || (matchedWarden ? matchedWarden.department : "General")));
 
-          const liveRoom = isAdmin ? "—" : (apiData.roomNumber || apiData.room || (matchedStudent ? matchedStudent.room : (isWarden ? "—" : "Unassigned")));
+          const liveRoom = isAdmin ? "—" : (apiData.roomNumber || apiData.room || (isWarden ? "—" : "Unassigned"));
 
           let liveBlock = "Unassigned";
           if (matchedWarden && (matchedWarden.block || matchedWarden.hostelBlock)) {
@@ -155,6 +150,7 @@ export default function ProfilePage({ roleKey = "student", gradient = "from-blue
           localStorage.setItem("user", JSON.stringify({
             ...parsed,
             ...apiData,
+            studentId: apiData.id || parsed.studentId,
             fullName: updated.name,
             email: updated.email,
             phone: updated.phone,
@@ -164,13 +160,24 @@ export default function ProfilePage({ roleKey = "student", gradient = "from-blue
             rollNumber: updated.employeeId,
             employeeId: updated.employeeId,
           }));
+          window.dispatchEvent(new Event("userProfileUpdated"));
         }
       } catch (err) {
         console.warn("Failed to load live profile from API:", err.message);
       }
     };
     fetchLiveProfile();
-    return () => { isMounted = false; };
+    const handleAuthChanged = () => {
+      if (isMounted) {
+        setProfile(getSavedUser());
+        fetchLiveProfile();
+      }
+    };
+    window.addEventListener("authSessionChanged", handleAuthChanged);
+    return () => {
+      isMounted = false;
+      window.removeEventListener("authSessionChanged", handleAuthChanged);
+    };
   }, [roleKey, wardens]);
 
   const computedInitials = initials || (() => {

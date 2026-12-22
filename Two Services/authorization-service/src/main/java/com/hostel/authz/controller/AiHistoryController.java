@@ -2,6 +2,7 @@ package com.hostel.authz.controller;
 
 import com.hostel.authz.entity.AiChatHistory;
 import com.hostel.authz.dto.ApiResponse;
+import com.hostel.authz.security.AuthorizationException;
 import com.hostel.authz.service.AuthorizationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -36,6 +37,9 @@ public class AiHistoryController {
     public ResponseEntity<ApiResponse<List<AiChatHistory>>> getChatHistoryByUser(@PathVariable String username, Authentication authentication) {
         String targetUser = username;
         if (authentication != null && isStudentOnly(authentication)) {
+            if (!"me".equalsIgnoreCase(username) && !authentication.getName().equalsIgnoreCase(username)) {
+                throw new AuthorizationException("Access denied: You can only view your own AI chat history");
+            }
             targetUser = authentication.getName();
         }
         return ResponseEntity.ok(ApiResponse.success("User AI Chat history retrieved", authorizationService.getAiChatHistory(targetUser)));

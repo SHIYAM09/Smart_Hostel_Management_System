@@ -8,11 +8,12 @@ import { getIndianDateStr } from "../../utils/dateUtils";
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 export default function MessMenu() {
-  const { weeklyMessMenu, messData, messFeedback, averageMessRatings, submitMessRating, refreshMessMenu } = useHostel();
+  const { weeklyMessMenu, messData, messFeedback, averageMessRatings, submitMessRating, refreshMessMenu, refreshMess } = useHostel();
 
   useEffect(() => {
     refreshMessMenu();
-  }, [refreshMessMenu]);
+    refreshMess();
+  }, [refreshMessMenu, refreshMess]);
 
   const currentDayName = DAYS[new Date().getDay() === 0 ? 6 : new Date().getDay() - 1];
   const [selectedDay, setSelectedDay] = useState(currentDayName);

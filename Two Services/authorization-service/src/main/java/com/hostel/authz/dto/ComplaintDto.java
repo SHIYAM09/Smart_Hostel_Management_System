@@ -14,7 +14,7 @@ import java.time.LocalDateTime;
 public class ComplaintDto {
 
     private String id;
-    private Long studentId;
+    private Object studentId;
     private String studentName;
     private String roomNumber;
     private String category;

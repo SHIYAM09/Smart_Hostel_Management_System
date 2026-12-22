@@ -10,9 +10,9 @@ const getActiveUser = () => {
 };
 
 const getCurrentStudentId = (providedId) => {
-  if (providedId) return providedId;
+  if (providedId) return String(providedId);
   const user = getActiveUser();
-  return user.id || user.studentId || user.userId || user.username || "";
+  return user.studentId || user.id || user.userId || "me";
 };
 
 export const studentService = {
@@ -20,7 +20,8 @@ export const studentService = {
   getDashboard: async () => {
     try {
       const res = await mainApi.get("/dashboards/student");
-      return res.data?.data || res.data;
+      const data = res.data?.data || res.data;
+      return data && !Array.isArray(data) ? data : null;
     } catch (err) {
       console.warn("API getDashboard failed:", err.message);
       return null;
@@ -31,31 +32,31 @@ export const studentService = {
   getProfile: async () => {
     try {
       const res = await mainApi.get("/students/me");
-      return res.data?.data || res.data;
+      const data = res.data?.data || res.data;
+      return data && typeof data === "object" && !Array.isArray(data) ? data : null;
     } catch (err) {
       console.warn("API getProfile failed:", err.message);
       return null;
     }
   },
 
-  // Update profile
-  updateProfile: async (studentId, data) => {
-    const targetId = getCurrentStudentId(studentId);
-    const res = await mainApi.put(`/students/${targetId}`, data);
+  // Update profile (always targets authenticated student's own profile)
+  updateProfile: async (_studentId, data) => {
+    const res = await mainApi.put("/students/me", data);
     return res.data?.data || res.data;
   },
 
   // Student Attendance
   getAttendance: async (studentId) => {
-    const targetId = getCurrentStudentId(studentId);
+    const targetId = studentId ? String(studentId) : "me";
     const activeUser = getActiveUser();
 
-    const currentUserFullName = activeUser.fullName || activeUser.name || activeUser.username || "Student";
-    const currentUserRoll = activeUser.rollNumber || activeUser.rollNo || activeUser.username || "";
+    const currentUserFullName = activeUser.fullName || activeUser.name || activeUser.username || "";
+    const currentUserRoll = activeUser.rollNumber || activeUser.rollNo || "";
     const currentUserRoom = activeUser.roomNumber || activeUser.room || "";
 
     try {
-      const res = await mainApi.get(`/attendance/student/${targetId}`);
+      const res = await mainApi.get(`/attendance/student/${encodeURIComponent(targetId)}`);
       let list = res.data?.data || res.data || [];
       const uniqueByDateMap = new Map();
       (Array.isArray(list) ? list : []).forEach((item) => {
@@ -80,9 +81,9 @@ export const studentService = {
 
   // Student Complaints
   getComplaints: async (studentId) => {
-    const targetId = getCurrentStudentId(studentId);
+    const targetId = studentId ? String(studentId) : "me";
     try {
-      const res = await mainApi.get(`/complaints/student/${targetId}`);
+      const res = await mainApi.get(`/complaints/student/${encodeURIComponent(targetId)}`);
       let list = res.data?.data || res.data || [];
       return Array.isArray(list) ? list.map((c) => ({
         ...c,
@@ -103,13 +104,6 @@ export const studentService = {
   createComplaint: async (complaintData) => {
     const activeUser = getActiveUser();
 
-    const studentName = complaintData.studentName || activeUser.fullName || activeUser.name || activeUser.username || "Student";
-    const roomNumber = complaintData.roomNumber || complaintData.room || activeUser.roomNumber || activeUser.room || "";
-
-    const targetId = getCurrentStudentId(complaintData.studentId);
-    const parsedId = typeof targetId === "number" 
-      ? targetId 
-      : parseInt(String(targetId || "").replace(/\D/g, ""), 10) || activeUser.id || 0;
     const payload = {
       title: complaintData.subject || complaintData.title,
       subject: complaintData.subject || complaintData.title,
@@ -117,9 +111,7 @@ export const studentService = {
       category: complaintData.category || "Maintenance",
       priority: (complaintData.priority || "medium").toUpperCase(),
       status: "OPEN",
-      studentId: parsedId,
-      studentName,
-      roomNumber,
+      roomNumber: complaintData.roomNumber || complaintData.room || activeUser.roomNumber || activeUser.room || "",
     };
     const res = await mainApi.post("/complaints", payload);
     return res.data?.data || res.data;
@@ -132,9 +124,9 @@ export const studentService = {
 
   // Student Leave Requests
   getLeaveRequests: async (studentId) => {
-    const targetId = getCurrentStudentId(studentId);
+    const targetId = studentId ? String(studentId) : "me";
     try {
-      const res = await mainApi.get(`/leave-requests/student/${targetId}`);
+      const res = await mainApi.get(`/leave-requests/student/${encodeURIComponent(targetId)}`);
       let list = res.data?.data || res.data || [];
       return Array.isArray(list) ? list.map((l) => ({
         ...l,
@@ -154,18 +146,8 @@ export const studentService = {
   applyLeave: async (leaveData) => {
     const activeUser = getActiveUser();
 
-    const studentName = leaveData.studentName || activeUser.fullName || activeUser.name || activeUser.username || "Student";
-    const roomNumber = leaveData.roomNumber || leaveData.room || activeUser.roomNumber || activeUser.room || "";
-
-    const targetId = getCurrentStudentId(leaveData.studentId);
-    const parsedId = typeof targetId === "number" 
-      ? targetId 
-      : parseInt(String(targetId || "").replace(/\D/g, ""), 10) || activeUser.id || 0;
-
     const payload = {
-      studentId: parsedId,
-      studentName,
-      roomNumber,
+      roomNumber: leaveData.roomNumber || leaveData.room || activeUser.roomNumber || activeUser.room || "",
       startDate: leaveData.fromDate || leaveData.startDate,
       endDate: leaveData.toDate || leaveData.endDate,
       reason: leaveData.reason,
@@ -178,7 +160,7 @@ export const studentService = {
   // Visitors
   getVisitors: async () => {
     try {
-      const res = await mainApi.get("/visitors/logs");
+      const res = await mainApi.get("/visitors/student/me");
       const data = res.data?.data !== undefined ? res.data.data : res.data;
       return Array.isArray(data) ? data : [];
     } catch (err) {
@@ -189,23 +171,16 @@ export const studentService = {
 
   registerVisitor: async (visitorData) => {
     const activeUser = getActiveUser();
-    const targetId = getCurrentStudentId(visitorData.studentId);
-    const parsedId = typeof targetId === "number" 
-      ? targetId 
-      : parseInt(String(targetId || "").replace(/\D/g, ""), 10) || activeUser.id || 0;
 
     const payload = {
       visitorName: visitorData.visitorName,
-      studentName: visitorData.studentName || activeUser.fullName || activeUser.name || "Student",
-      studentId: String(parsedId),
       roomNumber: visitorData.room || visitorData.roomNumber || activeUser.roomNumber || "",
       phone: visitorData.phone || "",
       relationship: visitorData.relation || visitorData.relationship || "Parent",
       purpose: visitorData.purpose || "Visit",
-      status: visitorData.status || "PENDING",
+      status: "PENDING",
       riskLevel: visitorData.riskLevel || "LOW",
       idVerified: visitorData.idVerified || false,
-      student: { id: parsedId },
     };
     const res = await mainApi.post("/visitors", payload);
     return res.data?.data || res.data;
@@ -222,15 +197,19 @@ export const studentService = {
     }
   },
 
+  getMessFeedback: async () => {
+    try {
+      const res = await mainApi.get("/mess/feedback");
+      const data = res.data?.data !== undefined ? res.data.data : res.data;
+      return Array.isArray(data) ? data : [];
+    } catch (err) {
+      console.warn("API getMessFeedback failed:", err.message);
+      return [];
+    }
+  },
+
   submitMessFeedback: async (feedbackData) => {
-    const activeUser = getActiveUser();
-
-    const studentName = feedbackData.studentName || activeUser.fullName || activeUser.name || activeUser.username || "Student";
-    const studentId = String(feedbackData.studentId || activeUser.id || activeUser.studentId || "");
-
     const payload = {
-      studentId,
-      studentName,
       date: feedbackData.date || new Date().toISOString().slice(0, 10),
     };
 

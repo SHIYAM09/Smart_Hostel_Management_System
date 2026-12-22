@@ -45,7 +45,11 @@ public class AttendanceController {
     @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN', 'STUDENT')")
     @Operation(summary = "Get Attendance by Date", description = "Retrieves attendance records for a given date (yyyy-MM-dd).")
     public ResponseEntity<ApiResponse<List<AttendanceDto>>> getAttendanceByDate(
-            @PathVariable("date") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+            @PathVariable("date") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+            Authentication authentication) {
+        if (authentication != null && isStudentOnly(authentication)) {
+            return ResponseEntity.ok(ApiResponse.success("Attendance retrieved", hostelService.getAttendanceByDateForStudent(authentication.getName(), date)));
+        }
         return ResponseEntity.ok(ApiResponse.success("Attendance retrieved", hostelService.getAttendanceByDate(date)));
     }
 
@@ -54,14 +58,10 @@ public class AttendanceController {
     @Operation(summary = "Get Attendance by Student ID", description = "Retrieves attendance history for a student.")
     public ResponseEntity<ApiResponse<List<AttendanceDto>>> getAttendanceByStudent(@PathVariable("studentId") String studentId, Authentication authentication) {
         if (authentication != null && isStudentOnly(authentication)) {
-            StudentDto currentStudent = hostelService.getStudentByUsername(authentication.getName());
-            if (currentStudent != null) {
-                return ResponseEntity.ok(ApiResponse.success("Student attendance retrieved", hostelService.getAttendanceByStudent(currentStudent.getUserId())));
-            }
+            hostelService.assertStudentOwnsIdentifier(authentication.getName(), studentId);
+            return ResponseEntity.ok(ApiResponse.success("Student attendance retrieved", hostelService.getAttendanceForAuthenticatedStudent(authentication.getName())));
         }
-        Long numericId = null;
-        try { numericId = Long.parseLong(studentId); } catch (Exception ignored) {}
-        return ResponseEntity.ok(ApiResponse.success("Student attendance retrieved", hostelService.getAttendanceByStudent(numericId)));
+        return ResponseEntity.ok(ApiResponse.success("Student attendance retrieved", hostelService.getAttendanceByStudentId(studentId)));
     }
 
     @GetMapping("/month/{studentId}")
@@ -69,16 +69,12 @@ public class AttendanceController {
     @Operation(summary = "Get Monthly Attendance", description = "Retrieves student attendance for a given month and year.")
     public ResponseEntity<ApiResponse<List<AttendanceDto>>> getAttendanceByMonth(
             @PathVariable("studentId") String studentId, @RequestParam("year") int year, @RequestParam("month") int month, Authentication authentication) {
-        Long numericId = null;
         if (authentication != null && isStudentOnly(authentication)) {
-            StudentDto currentStudent = hostelService.getStudentByUsername(authentication.getName());
-            if (currentStudent != null) {
-                numericId = currentStudent.getUserId();
-            }
+            hostelService.assertStudentOwnsIdentifier(authentication.getName(), studentId);
+            return ResponseEntity.ok(ApiResponse.success("Monthly attendance retrieved", hostelService.getAttendanceByMonthForStudent(authentication.getName(), year, month)));
         }
-        if (numericId == null) {
-            try { numericId = Long.parseLong(studentId); } catch (Exception ignored) {}
-        }
+        Long numericId = null;
+        try { numericId = Long.parseLong(studentId); } catch (Exception ignored) {}
         return ResponseEntity.ok(ApiResponse.success("Monthly attendance retrieved", hostelService.getAttendanceByMonth(numericId, year, month)));
     }
 
@@ -87,10 +83,7 @@ public class AttendanceController {
     @Operation(summary = "Get All Attendance Records", description = "Retrieves all recorded attendance.")
     public ResponseEntity<ApiResponse<List<AttendanceDto>>> getAllAttendance(Authentication authentication) {
         if (authentication != null && isStudentOnly(authentication)) {
-            StudentDto currentStudent = hostelService.getStudentByUsername(authentication.getName());
-            if (currentStudent != null) {
-                return ResponseEntity.ok(ApiResponse.success("Attendance records retrieved", hostelService.getAttendanceByStudent(currentStudent.getUserId())));
-            }
+            return ResponseEntity.ok(ApiResponse.success("Attendance records retrieved", hostelService.getAttendanceForAuthenticatedStudent(authentication.getName())));
         }
         return ResponseEntity.ok(ApiResponse.success("All attendance records retrieved", hostelService.getAllAttendance()));
     }

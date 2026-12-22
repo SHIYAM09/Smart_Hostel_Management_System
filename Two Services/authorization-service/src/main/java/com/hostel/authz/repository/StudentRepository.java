@@ -10,6 +10,8 @@ import java.util.Optional;
 @Repository
 public interface StudentRepository extends MongoRepository<Student, String> {
     Optional<Student> findByRollNumber(String rollNumber);
+    Optional<Student> findByRollNumberIgnoreCase(String rollNumber);
+    Optional<Student> findByEmailIgnoreCase(String email);
     Optional<Student> findByUserId(Long userId);
     List<Student> findByHostelBlock(String hostelBlock);
     List<Student> findByStatus(String status);

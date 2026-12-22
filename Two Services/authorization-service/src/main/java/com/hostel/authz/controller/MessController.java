@@ -11,6 +11,7 @@ import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
@@ -52,16 +53,28 @@ public class MessController {
     @PostMapping("/feedback")
     @PreAuthorize("hasRole('STUDENT')")
     @Operation(summary = "Submit Mess Feedback", description = "Submits feedback for mess meal quality.")
-    public ResponseEntity<ApiResponse<MessFeedback>> submitMessFeedback(@Valid @RequestBody MessFeedback feedback) {
+    public ResponseEntity<ApiResponse<MessFeedback>> submitMessFeedback(@Valid @RequestBody MessFeedback feedback, Authentication authentication) {
+        if (authentication != null) {
+            feedback.setStudentId(null);
+            feedback.setStudentName(null);
+        }
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.success("Mess feedback submitted", hostelService.submitMessFeedback(feedback)));
     }
 
     @GetMapping("/feedback")
     @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN', 'STUDENT')")
-    @Operation(summary = "Get All Mess Feedback", description = "Retrieves all submitted mess feedback.")
-    public ResponseEntity<ApiResponse<List<MessFeedback>>> getAllMessFeedback() {
+    @Operation(summary = "Get Mess Feedback", description = "Retrieves mess feedback (student sees own feedback; warden/admin see all).")
+    public ResponseEntity<ApiResponse<List<MessFeedback>>> getAllMessFeedback(Authentication authentication) {
+        if (authentication != null && isStudentOnly(authentication)) {
+            return ResponseEntity.ok(ApiResponse.success("Student mess feedback retrieved", hostelService.getMessFeedbackForAuthenticatedStudent(authentication.getName())));
+        }
         return ResponseEntity.ok(ApiResponse.success("Mess feedback list retrieved", hostelService.getAllMessFeedback()));
+    }
+
+    private boolean isStudentOnly(Authentication authentication) {
+        return authentication.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_STUDENT")) &&
+               authentication.getAuthorities().stream().noneMatch(a -> a.getAuthority().equals("ROLE_ADMIN") || a.getAuthority().equals("ROLE_WARDEN"));
     }
 
     @PostMapping("/food-wastage")

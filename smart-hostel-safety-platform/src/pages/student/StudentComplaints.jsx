@@ -17,8 +17,6 @@ import { StarRating, StarDisplay } from "../../components/common/StarRating";
 import { useAuth } from "../../hooks/useAuth";
 import { analyzeComplaint } from "../../services/aiService";
 
-const STUDENT_ID = "S001";
-
 export default function StudentComplaints() {
   const { complaints, addComplaint, submitComplaintFeedback, refreshComplaints } = useHostel();
   const { userName } = useAuth();
@@ -72,14 +70,14 @@ export default function StudentComplaints() {
     return !Object.keys(e).length;
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!validateComplaint()) return;
     setLoading(true);
-    setTimeout(() => {
-      addComplaint({
-        studentId: STUDENT_ID,
-        studentName: userName || "Student User",
-        room: "D-214",
+    const activeUser = (() => { try { return JSON.parse(localStorage.getItem("user")) || {}; } catch { return {}; } })();
+    try {
+      await addComplaint({
+        studentName: activeUser.fullName || userName || "",
+        room: activeUser.roomNumber || activeUser.room || "",
         subject: form.subject.trim(),
         description: form.description.trim(),
         category: form.category,
@@ -88,8 +86,9 @@ export default function StudentComplaints() {
       setForm({ subject: "", category: "Plumbing", priority: "medium", description: "" });
       setAiSuccessMsg("");
       setModal(false);
+    } finally {
       setLoading(false);
-    }, 400);
+    }
   };
 
   const handleFeedbackSubmit = () => {

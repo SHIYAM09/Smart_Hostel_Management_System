@@ -11,11 +11,14 @@ public interface HostelManagementService {
     // Students
     StudentDto createStudent(CreateStudentRequest request);
     StudentDto updateStudent(String id, StudentDto dto);
+    StudentDto updateMyProfile(String username, StudentDto dto);
     void deleteStudent(String id);
     StudentDto getStudentById(String id);
     StudentDto getStudentByUsername(String username);
     List<StudentDto> getAllStudents();
     List<StudentDto> searchStudents(String query);
+    void assertStudentOwnsIdentifier(String username, String requestedIdentifier);
+    boolean isStudentOwnerOfRecord(String username, String recordStudentId);
 
     // Wardens
     WardenDto createWarden(WardenDto dto);
@@ -43,8 +46,12 @@ public interface HostelManagementService {
     // Attendance
     AttendanceDto markAttendance(AttendanceDto dto);
     List<AttendanceDto> getAttendanceByDate(LocalDate date);
+    List<AttendanceDto> getAttendanceByDateForStudent(String username, LocalDate date);
     List<AttendanceDto> getAttendanceByStudent(Long studentId);
+    List<AttendanceDto> getAttendanceByStudentId(String studentId);
+    List<AttendanceDto> getAttendanceForAuthenticatedStudent(String username);
     List<AttendanceDto> getAttendanceByMonth(Long studentId, int year, int month);
+    List<AttendanceDto> getAttendanceByMonthForStudent(String username, int year, int month);
     List<AttendanceDto> markBulkAttendance(List<AttendanceDto> dtoList);
     List<AttendanceDto> getAllAttendance();
 
@@ -54,13 +61,18 @@ public interface HostelManagementService {
     ComplaintDto submitComplaintFeedback(String complaintId, Integer rating, String comment);
     ComplaintDto getComplaintById(String complaintId);
     List<ComplaintDto> getComplaintsByStudent(Long studentId);
+    List<ComplaintDto> getComplaintsByStudentId(String studentId);
+    List<ComplaintDto> getComplaintsForAuthenticatedStudent(String username);
     List<ComplaintDto> getAllComplaints();
 
     // Feedback
     Feedback createFeedback(Feedback feedback);
     List<Feedback> getAllFeedbacks();
     Feedback getFeedbackById(Long id);
+    Feedback getFeedbackById(String id);
     List<Feedback> getFeedbacksByStudent(Long studentId);
+    List<Feedback> getFeedbacksByStudentId(String studentId);
+    List<Feedback> getFeedbacksForAuthenticatedStudent(String username);
 
     // Visitors
     Visitor registerVisitor(Visitor visitor);
@@ -68,11 +80,15 @@ public interface HostelManagementService {
     VisitorLog checkOutVisitor(String logId);
     List<VisitorLog> getVisitorLogs();
     List<VisitorLog> getVisitorLogsByStudent(String studentId);
+    List<VisitorLog> getVisitorLogsForAuthenticatedStudent(String username);
 
     // Leave Requests
     LeaveRequestDto applyLeave(LeaveRequestDto dto);
     LeaveRequestDto updateLeaveStatus(String leaveId, String status, String remarks);
+    LeaveRequestDto getLeaveRequestById(String leaveId);
     List<LeaveRequestDto> getLeaveRequestsByStudent(Long studentId);
+    List<LeaveRequestDto> getLeaveRequestsByStudentId(String studentId);
+    List<LeaveRequestDto> getLeaveRequestsForAuthenticatedStudent(String username);
     List<LeaveRequestDto> getAllLeaveRequests();
 
     // Mess Management
@@ -81,6 +97,7 @@ public interface HostelManagementService {
     List<MessMenu> getAllMessMenus();
     MessFeedback submitMessFeedback(MessFeedback feedback);
     List<MessFeedback> getAllMessFeedback();
+    List<MessFeedback> getMessFeedbackForAuthenticatedStudent(String username);
     FoodWastage recordFoodWastage(FoodWastage wastage);
     List<FoodWastage> getFoodWastageLogs();
 

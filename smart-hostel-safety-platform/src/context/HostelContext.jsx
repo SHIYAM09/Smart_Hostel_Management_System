@@ -9,11 +9,10 @@ const HostelContext = createContext(null);
 let toastId = 0;
 
 export function HostelProvider({ children }) {
-  const [complaints, setComplaints] = useState([]);
-  const [leaveRequests, setLeaveRequests] = useState([]);
-  const [visitors, setVisitors] = useState([]);
-  const [attendance, setAttendance] = useState(() => {
-    const saved = localStorage.getItem("hostel_attendance");
+  const hasToken = Boolean(localStorage.getItem("token"));
+  const readCachedArray = (key) => {
+    if (!localStorage.getItem("token")) return [];
+    const saved = localStorage.getItem(key);
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
@@ -21,7 +20,12 @@ export function HostelProvider({ children }) {
       } catch {}
     }
     return [];
-  });
+  };
+
+  const [complaints, setComplaints] = useState([]);
+  const [leaveRequests, setLeaveRequests] = useState([]);
+  const [visitors, setVisitors] = useState([]);
+  const [attendance, setAttendance] = useState(() => readCachedArray("hostel_attendance"));
   const [notifications, setNotifications] = useState([]);
   const [messFeedback, setMessFeedback] = useState([]);
 
@@ -36,7 +40,7 @@ export function HostelProvider({ children }) {
   ];
 
   const [weeklyMessMenu, setWeeklyMessMenu] = useState(() => {
-    const saved = localStorage.getItem("hostel_weekly_mess_menu");
+    const saved = hasToken ? localStorage.getItem("hostel_weekly_mess_menu") : null;
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
@@ -46,80 +50,47 @@ export function HostelProvider({ children }) {
     return DEFAULT_WEEKLY_MENU;
   });
 
-  const [students, setStudents] = useState(() => {
-    const saved = localStorage.getItem("hostel_students");
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      } catch {}
-    }
-    return [];
-  });
-
-  const DEFAULT_RESOURCES = [];
-
-  const DEFAULT_UTILITY_DATA = [];
+  const [students, setStudents] = useState(() => readCachedArray("hostel_students"));
 
   const [wardens, setWardens] = useState([]);
-  const [resources, setResources] = useState(() => {
-    const saved = localStorage.getItem("hostel_resources");
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      } catch {}
-    }
-    return [];
-  });
+  const [resources, setResources] = useState(() => readCachedArray("hostel_resources"));
 
-  const [utilityData, setUtilityData] = useState(() => {
-    const saved = localStorage.getItem("hostel_utility_data");
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      } catch {}
-    }
-    return [];
-  });
+  const [utilityData, setUtilityData] = useState(() => readCachedArray("hostel_utility_data"));
 
-  const [messData, setMessData] = useState(() => {
-    const saved = localStorage.getItem("hostel_mess_data");
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      } catch {}
-    }
-    return [];
-  });
+  const [messData, setMessData] = useState(() => readCachedArray("hostel_mess_data"));
 
-  const [hostelBlocks, setHostelBlocks] = useState(() => {
-    const saved = localStorage.getItem("hostel_blocks");
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length) return parsed;
-      } catch {}
-    }
-    return [];
-  });
+  const [hostelBlocks, setHostelBlocks] = useState(() => readCachedArray("hostel_blocks"));
 
-  const [rooms, setRooms] = useState(() => {
-    const saved = localStorage.getItem("hostel_rooms");
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      } catch {}
-    }
-    return [];
-  });
+  const [rooms, setRooms] = useState(() => readCachedArray("hostel_rooms"));
 
   const [dashboardMetrics, setDashboardMetrics] = useState(null);
   const [toasts, setToasts] = useState([]);
   const [loading, setLoading] = useState(false);
+
+  const resetSessionState = useCallback(() => {
+    setComplaints([]);
+    setLeaveRequests([]);
+    setVisitors([]);
+    setAttendance([]);
+    setNotifications([]);
+    setMessFeedback([]);
+    setStudents([]);
+    setWardens([]);
+    setRooms([]);
+    setResources([]);
+    setUtilityData([]);
+    setMessData([]);
+    setHostelBlocks([]);
+    setDashboardMetrics(null);
+  }, []);
+
+  useEffect(() => {
+    const handleSessionChanged = () => {
+      resetSessionState();
+    };
+    window.addEventListener("authSessionChanged", handleSessionChanged);
+    return () => window.removeEventListener("authSessionChanged", handleSessionChanged);
+  }, [resetSessionState]);
 
   const showToast = useCallback((message, type = "success", duration) => {
     const id = ++toastId;
@@ -152,7 +123,7 @@ export function HostelProvider({ children }) {
       const res = userRole === "student" ? await studentService.getComplaints() : await wardenService.getAllComplaints();
       if (Array.isArray(res)) {
         const fetched = res.map((c) => {
-          const match = (students || []).find(
+          const match = userRole === "student" ? null : (students || []).find(
             (s) =>
               String(s.id) === String(c.studentId) ||
               String(s.rawId) === String(c.studentId) ||
@@ -164,7 +135,7 @@ export function HostelProvider({ children }) {
           const studentName =
             c.studentName && c.studentName !== "Student"
               ? c.studentName
-              : c.student?.fullName || c.student?.name || (match ? match.fullName || match.name : students && students[0] ? students[0].fullName || students[0].name : "SHIYAM M");
+              : c.student?.fullName || c.student?.name || (match ? match.fullName || match.name : "Student");
 
           const room =
             c.roomNumber && c.roomNumber !== "Unassigned" && c.roomNumber !== "Room Unassigned" && c.roomNumber !== "—" && c.roomNumber !== ""
@@ -173,9 +144,7 @@ export function HostelProvider({ children }) {
               ? c.room
               : match
               ? match.room || match.roomNumber
-              : students && students[0]
-              ? students[0].room || students[0].roomNumber
-              : "D-214";
+              : "Unassigned";
 
           return {
             id: c.id ? String(c.id) : `C${Date.now()}`,
@@ -209,7 +178,7 @@ export function HostelProvider({ children }) {
       const res = userRole === "student" ? await studentService.getLeaveRequests() : await wardenService.getAllLeaveRequests();
       if (Array.isArray(res)) {
         const fetched = res.map((l) => {
-          const match = (students || []).find(
+          const match = userRole === "student" ? null : (students || []).find(
             (s) =>
               String(s.id) === String(l.studentId) ||
               String(s.rawId) === String(l.studentId) ||
@@ -218,14 +187,14 @@ export function HostelProvider({ children }) {
           );
           let name = l.studentName;
           if (!name || name === "Student") {
-            name = match ? match.name || match.fullName : students && students[0]?.name ? students[0].name : "SHIYAM M";
+            name = match ? match.name || match.fullName : "Student";
           }
           let room = match ? match.room || match.roomNumber : null;
           if (!room || room === "Unassigned") {
             room = l.roomNumber || l.room;
           }
-          if (!room || room === "Unassigned" || room === "A-101") {
-            room = students && students[0]?.room ? students[0].room : "D-214";
+          if (!room) {
+            room = "Unassigned";
           }
           return {
             id: l.id ? String(l.id) : `LR${Date.now()}`,
@@ -343,7 +312,7 @@ export function HostelProvider({ children }) {
       const res = userRole === "student" ? await studentService.getVisitors() : await wardenService.getVisitorLogs();
       if (Array.isArray(res)) {
         const fetched = res.map((v) => {
-          const match = (students || []).find(
+          const match = userRole === "student" ? null : (students || []).find(
             (s) =>
               String(s.id) === String(v.studentId) ||
               String(s.rawId) === String(v.studentId) ||
@@ -352,14 +321,14 @@ export function HostelProvider({ children }) {
           );
           let studentName = v.studentName;
           if (!studentName || studentName === "Student") {
-            studentName = match ? match.name || match.fullName : students && students[0]?.name ? students[0].name : "SHIYAM M";
+            studentName = match ? match.name || match.fullName : "Student";
           }
           let room = match ? match.room || match.roomNumber : null;
           if (!room || room === "Unassigned") {
             room = v.roomNumber || v.room;
           }
-          if (!room || room === "Unassigned" || room === "A-101") {
-            room = students && students[0]?.room ? students[0].room : "D-214";
+          if (!room) {
+            room = "Unassigned";
           }
           return {
             id: v.id ? String(v.id) : `V${Date.now()}`,
@@ -435,9 +404,10 @@ export function HostelProvider({ children }) {
     const token = localStorage.getItem("token");
     if (!token) return;
     try {
+      const userRole = getUserRole();
       const [wastageRes, feedbackRes] = await Promise.allSettled([
         wardenService.getFoodWastage(),
-        wardenService.getMessFeedback(),
+        userRole === "student" ? studentService.getMessFeedback() : wardenService.getMessFeedback(),
       ]);
 
       if (wastageRes.status === "fulfilled" && Array.isArray(wastageRes.value)) {
@@ -469,11 +439,6 @@ export function HostelProvider({ children }) {
         }));
         setMessFeedback(mapped);
         localStorage.setItem("hostel_mess_feedback", JSON.stringify(mapped));
-      }
-
-      if (menuRes.status === "fulfilled" && Array.isArray(menuRes.value)) {
-        setWeeklyMessMenu(menuRes.value);
-        localStorage.setItem("hostel_weekly_mess_menu", JSON.stringify(menuRes.value));
       }
     } catch (err) {
       console.warn("Failed to fetch mess data:", err);
@@ -706,10 +671,13 @@ export function HostelProvider({ children }) {
   }, []);
 
   const deleteNotification = useCallback(async (id) => {
-    try {
-      await wardenService.deleteNotification(id);
-    } catch (err) {
-      console.warn("Failed to delete notification from database:", err.message);
+    const userRole = getUserRole();
+    if (userRole === "admin" || userRole === "warden") {
+      try {
+        await wardenService.deleteNotification(id);
+      } catch (err) {
+        console.warn("Failed to delete notification from database:", err.message);
+      }
     }
     setNotifications((prev) => {
       const updated = prev.filter((n) => String(n.id) !== String(id) && String(n._id) !== String(id));
@@ -719,10 +687,13 @@ export function HostelProvider({ children }) {
   }, []);
 
   const clearNotifications = useCallback(async () => {
-    try {
-      await wardenService.clearAllNotifications();
-    } catch (err) {
-      console.warn("Failed to clear notifications in database:", err.message);
+    const userRole = getUserRole();
+    if (userRole === "admin" || userRole === "warden") {
+      try {
+        await wardenService.clearAllNotifications();
+      } catch (err) {
+        console.warn("Failed to clear notifications in database:", err.message);
+      }
     }
     setNotifications([]);
     localStorage.removeItem("hostel_notifications");
@@ -1023,7 +994,7 @@ export function HostelProvider({ children }) {
         id: saved?.id ? String(saved.id) : `V${Date.now()}`,
         rawId: saved?.id,
         visitorName: visitor.visitorName || saved?.visitorName || "Visitor",
-        studentName: visitor.studentName || saved?.studentName || "SHIYAM M",
+        studentName: saved?.studentName || visitor.studentName || "Student",
         relation: visitor.relationship || visitor.relation || "Parent",
         phone: visitor.phone || "",
         purpose: visitor.purpose || "Visit",

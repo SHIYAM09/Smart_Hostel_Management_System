@@ -15,8 +15,6 @@ import { Button } from "../../components/common/Button";
 
 import { useAuth } from "../../hooks/useAuth";
 
-const STUDENT_ID = "S001";
-
 export default function VisitorRequest() {
   const { visitors, addVisitor, refreshVisitors } = useHostel();
 
@@ -44,10 +42,12 @@ export default function VisitorRequest() {
   const handleSubmit = async () => {
     if (!validate()) return;
     setLoading(true);
+    const activeUser = (() => { try { return JSON.parse(localStorage.getItem("user")) || {}; } catch { return {}; } })();
     try {
       await addVisitor({
         visitorName: form.visitorName.trim(),
-        studentName: userName || "SHIYAM M",
+        studentName: activeUser.fullName || userName || "",
+        room: activeUser.roomNumber || activeUser.room || "",
         phone: form.phone.trim(),
         relationship: form.relation,
         purpose: form.purpose,

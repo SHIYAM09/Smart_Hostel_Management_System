@@ -2,18 +2,19 @@ package com.hostel.authz.service;
 
 import com.hostel.authz.dto.*;
 import com.hostel.authz.entity.*;
+import com.hostel.authz.security.AuthorizationException;
 import com.hostel.authz.security.BadRequestException;
 import com.hostel.authz.security.ResourceNotFoundException;
 import com.hostel.authz.repository.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.util.List;
-import java.util.Map;
-import java.util.LinkedHashMap;
+import java.util.*;
 import java.util.stream.Collectors;
 
 @Service
@@ -82,6 +83,175 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         this.hostelBlockRepository = hostelBlockRepository;
     }
 
+    // --- STUDENT IDENTITY & OWNERSHIP RESOLUTION ---
+    private record StudentIdentity(
+            User user,
+            Student student,
+            String canonicalStudentId,
+            Long numericUserId,
+            String fullName,
+            String email,
+            String phone,
+            String roomNumber,
+            String hostelBlock,
+            String rollNumber,
+            Set<String> ownedIds
+    ) {}
+
+    private StudentIdentity resolveStudentIdentity(String username) {
+        if (username == null || username.isBlank()) {
+            return new StudentIdentity(null, null, null, null, "Student User", "", "", "Unassigned", "Unassigned", "", Collections.emptySet());
+        }
+
+        String safe = username.trim();
+        User user = userRepository.findByUsername(safe)
+                .or(() -> userRepository.findByEmail(safe))
+                .or(() -> userRepository.findAll().stream()
+                        .filter(u -> (u.getUsername() != null && u.getUsername().equalsIgnoreCase(safe)) ||
+                                     (u.getEmail() != null && u.getEmail().equalsIgnoreCase(safe)))
+                        .findFirst())
+                .orElse(null);
+
+        String finalName = user != null && user.getFullName() != null && !user.getFullName().isBlank() ? user.getFullName().trim() : safe;
+        String finalEmail = user != null && user.getEmail() != null && !user.getEmail().isBlank() ? user.getEmail().trim() : (safe.contains("@") ? safe : "");
+        String finalPhone = user != null && user.getPhone() != null && !user.getPhone().isBlank() ? user.getPhone().trim() : "";
+
+        Student student = null;
+        if (user != null && user.getId() != null) {
+            long hashedUserId = (long) Math.abs(user.getId().hashCode());
+            student = studentRepository.findByUserId(hashedUserId).orElse(null);
+        }
+        if (student == null && !finalEmail.isBlank()) {
+            student = studentRepository.findByEmailIgnoreCase(finalEmail).orElse(null);
+        }
+        if (student == null) {
+            student = studentRepository.findByRollNumberIgnoreCase(safe).orElse(null);
+        }
+        if (student == null && user != null && user.getFullName() != null && !user.getFullName().isBlank()) {
+            final String uFull = user.getFullName().trim();
+            student = studentRepository.findAll().stream()
+                    .filter(s -> s.getFullName() != null && s.getFullName().trim().equalsIgnoreCase(uFull)
+                            && ((s.getEmail() == null || s.getEmail().isBlank()) || (!finalEmail.isBlank() && finalEmail.equalsIgnoreCase(s.getEmail().trim()))))
+                    .findFirst()
+                    .orElse(null);
+        }
+
+        Set<String> ownedIds = new LinkedHashSet<>();
+        if (student != null) {
+            if (student.getId() != null && !student.getId().isBlank()) {
+                ownedIds.add(student.getId().trim());
+            }
+            if (student.getUserId() != null) {
+                ownedIds.add(String.valueOf(student.getUserId()));
+            }
+            if (student.getRollNumber() != null && !student.getRollNumber().isBlank()) {
+                ownedIds.add(student.getRollNumber().trim());
+            }
+        }
+        if (user != null && user.getId() != null && !user.getId().isBlank()) {
+            ownedIds.add(user.getId().trim());
+            ownedIds.add(String.valueOf((long) Math.abs(user.getId().hashCode())));
+        }
+
+        Long numericUserId = student != null && student.getUserId() != null
+                ? student.getUserId()
+                : (user != null && user.getId() != null
+                        ? (long) Math.abs(user.getId().hashCode())
+                        : (long) Math.abs(safe.hashCode()));
+
+        String canonicalId = (student != null && student.getId() != null && !student.getId().isBlank())
+                ? student.getId().trim()
+                : (user != null && user.getId() != null && !user.getId().isBlank()
+                        ? user.getId().trim()
+                        : String.valueOf(numericUserId));
+
+        String roomNumber = (student != null && student.getRoomNumber() != null && !student.getRoomNumber().isBlank())
+                ? student.getRoomNumber().trim()
+                : "Unassigned";
+        String hostelBlock = (student != null && student.getHostelBlock() != null && !student.getHostelBlock().isBlank())
+                ? student.getHostelBlock().trim()
+                : "Unassigned";
+        String rollNumber = (student != null && student.getRollNumber() != null)
+                ? student.getRollNumber().trim()
+                : "";
+        String displayName = (student != null && student.getFullName() != null && !student.getFullName().isBlank())
+                ? student.getFullName().trim()
+                : finalName;
+        String displayEmail = (student != null && student.getEmail() != null && !student.getEmail().isBlank())
+                ? student.getEmail().trim()
+                : finalEmail;
+        String displayPhone = (student != null && student.getPhone() != null && !student.getPhone().isBlank())
+                ? student.getPhone().trim()
+                : finalPhone;
+
+        return new StudentIdentity(user, student, canonicalId, numericUserId, displayName, displayEmail, displayPhone, roomNumber, hostelBlock, rollNumber, Collections.unmodifiableSet(ownedIds));
+    }
+
+    private Set<String> resolveIdsForStudentIdentifier(String identifier) {
+        if (identifier == null || identifier.isBlank()) {
+            return Collections.emptySet();
+        }
+        String safe = identifier.trim();
+        Set<String> ids = new LinkedHashSet<>();
+        ids.add(safe);
+
+        Student student = studentRepository.findById(safe)
+                .or(() -> studentRepository.findByRollNumberIgnoreCase(safe))
+                .orElseGet(() -> {
+                    try {
+                        long num = Long.parseLong(safe);
+                        return studentRepository.findByUserId(num).orElse(null);
+                    } catch (NumberFormatException e) {
+                        return null;
+                    }
+                });
+
+        if (student == null) {
+            User u = userRepository.findById(safe).orElse(null);
+            if (u != null) {
+                student = studentRepository.findByUserId((long) Math.abs(u.getId().hashCode()))
+                        .or(() -> u.getEmail() != null ? studentRepository.findByEmailIgnoreCase(u.getEmail()) : Optional.empty())
+                        .orElse(null);
+            }
+        }
+
+        if (student != null) {
+            if (student.getId() != null && !student.getId().isBlank()) ids.add(student.getId().trim());
+            if (student.getUserId() != null) ids.add(String.valueOf(student.getUserId()));
+            if (student.getRollNumber() != null && !student.getRollNumber().isBlank()) ids.add(student.getRollNumber().trim());
+        }
+        return ids;
+    }
+
+    private boolean isStudentOnly(Authentication auth) {
+        return auth != null && auth.isAuthenticated() &&
+                auth.getAuthorities().stream().anyMatch(a -> "ROLE_STUDENT".equals(a.getAuthority())) &&
+                auth.getAuthorities().stream().noneMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()) || "ROLE_WARDEN".equals(a.getAuthority()));
+    }
+
+    @Override
+    public void assertStudentOwnsIdentifier(String username, String requestedIdentifier) {
+        if (requestedIdentifier == null || requestedIdentifier.isBlank() || "me".equalsIgnoreCase(requestedIdentifier.trim())) {
+            return;
+        }
+        StudentIdentity identity = resolveStudentIdentity(username);
+        String trimmed = requestedIdentifier.trim();
+        boolean owns = identity.ownedIds().stream().anyMatch(id -> id.equalsIgnoreCase(trimmed));
+        if (!owns) {
+            throw new AuthorizationException("Access denied: You can only access your own student records.");
+        }
+    }
+
+    @Override
+    public boolean isStudentOwnerOfRecord(String username, String recordStudentId) {
+        if (recordStudentId == null || recordStudentId.isBlank()) {
+            return false;
+        }
+        StudentIdentity identity = resolveStudentIdentity(username);
+        String trimmed = recordStudentId.trim();
+        return identity.ownedIds().stream().anyMatch(id -> id.equalsIgnoreCase(trimmed));
+    }
+
     // --- STUDENTS ---
     @Override
     public StudentDto createStudent(CreateStudentRequest request) {
@@ -130,6 +300,47 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     }
 
     @Override
+    public StudentDto updateMyProfile(String username, StudentDto dto) {
+        StudentIdentity identity = resolveStudentIdentity(username);
+        Student student = identity.student();
+        if (student == null) {
+            student = Student.builder()
+                    .userId(identity.numericUserId())
+                    .fullName(identity.fullName())
+                    .email(identity.email())
+                    .phone(identity.phone())
+                    .rollNumber(identity.rollNumber())
+                    .department("General")
+                    .yearOfStudy(1)
+                    .hostelBlock("Unassigned")
+                    .roomNumber("Unassigned")
+                    .status("ACTIVE")
+                    .absenceStreak(0)
+                    .build();
+        }
+
+        if (dto.getFullName() != null && !dto.getFullName().isBlank()) student.setFullName(dto.getFullName().trim());
+        if (dto.getDepartment() != null && !dto.getDepartment().isBlank()) student.setDepartment(dto.getDepartment().trim());
+        if (dto.getYearOfStudy() != null) student.setYearOfStudy(dto.getYearOfStudy());
+        if (dto.getHostelBlock() != null && !dto.getHostelBlock().isBlank()) student.setHostelBlock(dto.getHostelBlock().trim());
+        if (dto.getRoomNumber() != null && !dto.getRoomNumber().isBlank()) student.setRoomNumber(dto.getRoomNumber().trim());
+        if (dto.getPhone() != null) student.setPhone(dto.getPhone().trim());
+        if (dto.getEmail() != null && !dto.getEmail().isBlank()) student.setEmail(dto.getEmail().trim());
+
+        Student saved = studentRepository.save(student);
+
+        if (identity.user() != null) {
+            User user = identity.user();
+            if (saved.getFullName() != null && !saved.getFullName().isBlank()) user.setFullName(saved.getFullName());
+            if (saved.getPhone() != null) user.setPhone(saved.getPhone());
+            if (saved.getEmail() != null && !saved.getEmail().isBlank()) user.setEmail(saved.getEmail());
+            userRepository.save(user);
+        }
+
+        return mapToStudentDto(saved);
+    }
+
+    @Override
     public void deleteStudent(String id) {
         Student student = studentRepository.findById(id)
                 .orElseGet(() -> studentRepository.findAll().stream()
@@ -154,60 +365,35 @@ public class HostelManagementServiceImpl implements HostelManagementService {
 
     @Override
     public StudentDto getStudentByUsername(String username) {
-        if (username == null || username.isBlank()) {
-            return StudentDto.builder()
-                    .userId(1L)
-                    .fullName("Student User")
-                    .email("")
-                    .phone("")
-                    .rollNumber("")
-                    .roomNumber("Unassigned")
-                    .hostelBlock("Unassigned")
-                    .department("General")
-                    .status("ACTIVE")
-                    .build();
-        }
-
-        String safeUsername = username.trim();
-        User user = userRepository.findByUsername(safeUsername)
-                .orElseGet(() -> userRepository.findByEmail(safeUsername)
-                        .orElseGet(() -> userRepository.findAll().stream()
-                                .filter(u -> (u.getUsername() != null && u.getUsername().equalsIgnoreCase(safeUsername)) ||
-                                             (u.getEmail() != null && u.getEmail().equalsIgnoreCase(safeUsername)) ||
-                                             (u.getFullName() != null && u.getFullName().equalsIgnoreCase(safeUsername)))
-                                .findFirst()
-                                .orElse(null)));
-
-        String finalName = user != null && user.getFullName() != null && !user.getFullName().isBlank() ? user.getFullName() : safeUsername;
-        String finalEmail = user != null && user.getEmail() != null && !user.getEmail().isBlank() ? user.getEmail() : (safeUsername.contains("@") ? safeUsername : "");
-        String finalPhone = user != null && user.getPhone() != null && !user.getPhone().isBlank() ? user.getPhone() : "";
-
-        // Flexible lookup for an existing registered Student document in DB
-        Student student = studentRepository.findAll().stream()
-                .filter(s -> (!finalEmail.isBlank() && s.getEmail() != null && s.getEmail().equalsIgnoreCase(finalEmail)) ||
-                             (!finalPhone.isBlank() && s.getPhone() != null && s.getPhone().equalsIgnoreCase(finalPhone)) ||
-                             (s.getRollNumber() != null && (s.getRollNumber().equalsIgnoreCase(safeUsername) || s.getRollNumber().equalsIgnoreCase(finalName))) ||
-                             (s.getFullName() != null && (s.getFullName().equalsIgnoreCase(finalName) || s.getFullName().equalsIgnoreCase(safeUsername) || s.getFullName().toLowerCase().contains(safeUsername.toLowerCase()))))
-                .findFirst()
-                .orElse(null);
-
-        if (student != null) {
+        StudentIdentity identity = resolveStudentIdentity(username);
+        if (identity.student() != null) {
+            Student student = identity.student();
             boolean dirty = false;
-            if ((student.getFullName() == null || student.getFullName().isBlank()) && !finalName.isBlank()) { student.setFullName(finalName); dirty = true; }
-            if ((student.getEmail() == null || student.getEmail().isBlank()) && !finalEmail.isBlank()) { student.setEmail(finalEmail); dirty = true; }
-            if ((student.getPhone() == null || student.getPhone().isBlank()) && !finalPhone.isBlank()) { student.setPhone(finalPhone); dirty = true; }
+            if ((student.getFullName() == null || student.getFullName().isBlank()) && identity.fullName() != null && !identity.fullName().isBlank()) {
+                student.setFullName(identity.fullName());
+                dirty = true;
+            }
+            if ((student.getEmail() == null || student.getEmail().isBlank()) && identity.email() != null && !identity.email().isBlank()) {
+                student.setEmail(identity.email());
+                dirty = true;
+            }
+            if ((student.getPhone() == null || student.getPhone().isBlank()) && identity.phone() != null && !identity.phone().isBlank()) {
+                student.setPhone(identity.phone());
+                dirty = true;
+            }
             if (dirty) {
                 student = studentRepository.save(student);
             }
             return mapToStudentDto(student);
         }
 
-        // If no student record exists in MongoDB, return transient DTO WITHOUT inserting dummy documents
+        // Return transient DTO strictly for this authenticated user without falling back to any other student
         return StudentDto.builder()
-                .userId(user != null && user.getId() != null ? (long) Math.abs(user.getId().hashCode()) : (long) Math.abs(safeUsername.hashCode()))
-                .fullName(finalName)
-                .email(finalEmail)
-                .phone(finalPhone)
+                .id(identity.user() != null ? identity.user().getId() : null)
+                .userId(identity.numericUserId())
+                .fullName(identity.fullName())
+                .email(identity.email())
+                .phone(identity.phone())
                 .rollNumber("")
                 .roomNumber("Unassigned")
                 .hostelBlock("Unassigned")
@@ -583,90 +769,88 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     }
 
     @Override
-    public List<AttendanceDto> getAttendanceByStudent(Long studentId) {
-        List<Attendance> allAttendance = attendanceRepository.findAll();
-        if (allAttendance.isEmpty()) {
-            return java.util.Collections.emptyList();
+    public List<AttendanceDto> getAttendanceByDateForStudent(String username, LocalDate date) {
+        StudentIdentity identity = resolveStudentIdentity(username);
+        if (identity.ownedIds().isEmpty()) {
+            return Collections.emptyList();
         }
-
-        org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        
-        java.util.Set<String> searchKeys = new java.util.HashSet<>();
-        if (studentId != null) {
-            searchKeys.add(String.valueOf(studentId).trim().toLowerCase());
-        }
-
-        String currentStudentName = "Student";
-        String currentRoll = "";
-        if (auth != null && auth.isAuthenticated()) {
-            String uname = auth.getName();
-            if (uname != null && !uname.isBlank()) {
-                currentStudentName = uname;
-                searchKeys.add(uname.trim().toLowerCase());
-                try {
-                    User u = userRepository.findByUsername(uname).orElse(null);
-                    if (u != null) {
-                        if (u.getId() != null) searchKeys.add(u.getId().trim().toLowerCase());
-                        if (u.getFullName() != null) {
-                            currentStudentName = u.getFullName();
-                            searchKeys.add(u.getFullName().trim().toLowerCase());
-                        }
-                        if (u.getUsername() != null) searchKeys.add(u.getUsername().trim().toLowerCase());
-                        if (u.getEmail() != null) searchKeys.add(u.getEmail().trim().toLowerCase());
-                    }
-                    StudentDto s = getStudentByUsername(uname);
-                    if (s != null) {
-                        if (s.getId() != null) searchKeys.add(String.valueOf(s.getId()).trim().toLowerCase());
-                        if (s.getUserId() != null) searchKeys.add(String.valueOf(s.getUserId()).trim().toLowerCase());
-                        if (s.getFullName() != null) {
-                            currentStudentName = s.getFullName();
-                            searchKeys.add(s.getFullName().trim().toLowerCase());
-                        }
-                        if (s.getRollNumber() != null) {
-                            currentRoll = s.getRollNumber();
-                            searchKeys.add(s.getRollNumber().trim().toLowerCase());
-                        }
-                    }
-                } catch (Exception e) {}
-            }
-        }
-
-        List<Attendance> matched = allAttendance.stream()
-                .filter(a -> {
-                    if (a == null) return false;
-                    String sId = a.getStudentId() != null ? a.getStudentId().trim().toLowerCase() : "";
-                    String sName = a.getStudentName() != null ? a.getStudentName().trim().toLowerCase() : "";
-                    String roll = a.getRollNumber() != null ? a.getRollNumber().trim().toLowerCase() : "";
-
-                    if (!sId.isEmpty() && searchKeys.contains(sId)) return true;
-                    if (!roll.isEmpty() && searchKeys.contains(roll)) return true;
-                    if (!sName.isEmpty() && searchKeys.contains(sName)) return true;
-                    
-                    for (String key : searchKeys) {
-                        if (!key.isEmpty() && key.length() > 2 && (sName.contains(key) || key.contains(sName))) return true;
-                    }
-                    return false;
-                })
+        return attendanceRepository.findByStudentIdInAndAttendanceDate(identity.ownedIds(), date)
+                .stream()
+                .map(this::mapToAttendanceDto)
                 .collect(Collectors.toList());
+    }
 
-        if (matched.isEmpty()) {
-            return java.util.Collections.emptyList();
+    @Override
+    public List<AttendanceDto> getAttendanceForAuthenticatedStudent(String username) {
+        StudentIdentity identity = resolveStudentIdentity(username);
+        if (identity.ownedIds().isEmpty()) {
+            return Collections.emptyList();
         }
-
-        java.util.Map<LocalDate, Attendance> deduplicatedMap = new java.util.LinkedHashMap<>();
+        List<Attendance> matched = attendanceRepository.findByStudentIdIn(identity.ownedIds());
+        if (matched.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Map<LocalDate, Attendance> deduplicatedMap = new LinkedHashMap<>();
         for (Attendance a : matched) {
             LocalDate d = a.getAttendanceDate() != null ? a.getAttendanceDate() : LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
             deduplicatedMap.put(d, a);
         }
+        return deduplicatedMap.values().stream()
+                .sorted((a, b) -> {
+                    if (a.getAttendanceDate() == null || b.getAttendanceDate() == null) return 0;
+                    return b.getAttendanceDate().compareTo(a.getAttendanceDate());
+                })
+                .map(this::mapToAttendanceDto)
+                .collect(Collectors.toList());
+    }
 
+    @Override
+    public List<AttendanceDto> getAttendanceByStudentId(String studentId) {
+        Set<String> ids = resolveIdsForStudentIdentifier(studentId);
+        if (ids.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Attendance> matched = attendanceRepository.findByStudentIdIn(ids);
+        if (matched.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Map<LocalDate, Attendance> deduplicatedMap = new LinkedHashMap<>();
+        for (Attendance a : matched) {
+            LocalDate d = a.getAttendanceDate() != null ? a.getAttendanceDate() : LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
+            deduplicatedMap.put(d, a);
+        }
         return deduplicatedMap.values().stream().map(this::mapToAttendanceDto).collect(Collectors.toList());
     }
 
     @Override
-    public List<AttendanceDto> getAttendanceByMonth(Long studentId, int year, int month) {
+    public List<AttendanceDto> getAttendanceByStudent(Long studentId) {
+        if (studentId == null) {
+            return Collections.emptyList();
+        }
+        return getAttendanceByStudentId(String.valueOf(studentId));
+    }
+
+    @Override
+    public List<AttendanceDto> getAttendanceByMonthForStudent(String username, int year, int month) {
+        StudentIdentity identity = resolveStudentIdentity(username);
+        if (identity.ownedIds().isEmpty()) {
+            return Collections.emptyList();
+        }
         LocalDate startDate = LocalDate.of(year, month, 1);
         LocalDate endDate = startDate.plusMonths(1).minusDays(1);
-        return attendanceRepository.findByStudentIdAndAttendanceDateBetween(String.valueOf(studentId), startDate, endDate)
+        return attendanceRepository.findByStudentIdInAndAttendanceDateBetween(identity.ownedIds(), startDate, endDate)
+                .stream().map(this::mapToAttendanceDto).collect(Collectors.toList());
+    }
+
+    @Override
+    public List<AttendanceDto> getAttendanceByMonth(Long studentId, int year, int month) {
+        if (studentId == null) {
+            return Collections.emptyList();
+        }
+        Set<String> ids = resolveIdsForStudentIdentifier(String.valueOf(studentId));
+        LocalDate startDate = LocalDate.of(year, month, 1);
+        LocalDate endDate = startDate.plusMonths(1).minusDays(1);
+        return attendanceRepository.findByStudentIdInAndAttendanceDateBetween(ids, startDate, endDate)
                 .stream().map(this::mapToAttendanceDto).collect(Collectors.toList());
     }
 
@@ -688,36 +872,29 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     // --- COMPLAINTS ---
     @Override
     public ComplaintDto createComplaint(ComplaintDto dto) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        String canonicalStudentId = dto.getStudentId() != null ? String.valueOf(dto.getStudentId()) : null;
         String studentName = dto.getStudentName();
         String roomNumber = dto.getRoomNumber();
 
-        org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.isAuthenticated()) {
-            String uname = auth.getName();
-            if (uname != null && !uname.isBlank()) {
-                User u = userRepository.findByUsername(uname).orElse(null);
-                if (u != null) {
-                    if (studentName == null || studentName.isBlank() || "Student".equalsIgnoreCase(studentName)) {
-                        studentName = u.getFullName() != null ? u.getFullName() : u.getUsername();
-                    }
-                }
-                StudentDto s = getStudentByUsername(uname);
-                if (s != null) {
-                    if ((studentName == null || studentName.isBlank() || "Student".equalsIgnoreCase(studentName)) && s.getFullName() != null) {
-                        studentName = s.getFullName();
-                    }
-                    if ((roomNumber == null || roomNumber.isBlank() || "Unassigned".equalsIgnoreCase(roomNumber)) && s.getRoomNumber() != null) {
-                        roomNumber = s.getRoomNumber();
-                    }
-                }
+        if (auth != null && auth.isAuthenticated() && auth.getName() != null && !auth.getName().isBlank()) {
+            StudentIdentity identity = resolveStudentIdentity(auth.getName());
+            if (isStudentOnly(auth) || canonicalStudentId == null || canonicalStudentId.isBlank()) {
+                canonicalStudentId = identity.canonicalStudentId();
+            }
+            if (isStudentOnly(auth) || studentName == null || studentName.isBlank() || "Student".equalsIgnoreCase(studentName)) {
+                studentName = identity.fullName();
+            }
+            if (isStudentOnly(auth) || roomNumber == null || roomNumber.isBlank() || "Unassigned".equalsIgnoreCase(roomNumber)) {
+                roomNumber = identity.roomNumber();
             }
         }
 
-        if (studentName == null || studentName.isBlank()) studentName = "SHIYAM M";
-        if (roomNumber == null || roomNumber.isBlank()) roomNumber = "D-214";
+        if (studentName == null || studentName.isBlank()) studentName = "Student";
+        if (roomNumber == null || roomNumber.isBlank()) roomNumber = "Unassigned";
 
         Complaint complaint = Complaint.builder()
-                .studentId(dto.getStudentId() != null ? String.valueOf(dto.getStudentId()) : "1")
+                .studentId(canonicalStudentId)
                 .studentName(studentName)
                 .roomNumber(roomNumber)
                 .category(dto.getCategory() != null ? dto.getCategory() : "Maintenance")
@@ -777,64 +954,55 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     }
 
     @Override
-    public List<ComplaintDto> getComplaintsByStudent(Long studentId) {
-        List<Complaint> list = complaintRepository.findByStudentId(String.valueOf(studentId));
-        if (list.isEmpty()) {
-            list = complaintRepository.findAll();
+    public List<ComplaintDto> getComplaintsByStudentId(String studentId) {
+        Set<String> ids = resolveIdsForStudentIdentifier(studentId);
+        if (ids.isEmpty()) {
+            return Collections.emptyList();
         }
-        return list.stream().map(this::mapToComplaintDto).collect(Collectors.toList());
+        return complaintRepository.findByStudentIdIn(ids).stream()
+                .map(this::mapToComplaintDto)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public List<ComplaintDto> getComplaintsByStudent(Long studentId) {
+        if (studentId == null) {
+            return Collections.emptyList();
+        }
+        return getComplaintsByStudentId(String.valueOf(studentId));
+    }
+
+    @Override
+    public List<ComplaintDto> getComplaintsForAuthenticatedStudent(String username) {
+        StudentIdentity identity = resolveStudentIdentity(username);
+        if (identity.ownedIds().isEmpty()) {
+            return Collections.emptyList();
+        }
+        return complaintRepository.findByStudentIdIn(identity.ownedIds()).stream()
+                .map(this::mapToComplaintDto)
+                .collect(Collectors.toList());
     }
 
     @Override
     public List<ComplaintDto> getAllComplaints() {
-        org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        boolean isStudentOnly = auth != null && auth.isAuthenticated() &&
-                auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_STUDENT")) &&
-                auth.getAuthorities().stream().noneMatch(a -> a.getAuthority().equals("ROLE_ADMIN") || a.getAuthority().equals("ROLE_WARDEN"));
-
-        List<Complaint> allComplaints = complaintRepository.findAll();
-        if (isStudentOnly && auth != null) {
-            java.util.Set<String> studentAliases = new java.util.HashSet<>();
-            String uname = auth.getName();
-            if (uname != null) studentAliases.add(uname.trim().toLowerCase());
-            try {
-                User u = userRepository.findByUsername(uname).orElse(null);
-                if (u != null) {
-                    if (u.getId() != null) studentAliases.add(u.getId().trim().toLowerCase());
-                    if (u.getFullName() != null) studentAliases.add(u.getFullName().trim().toLowerCase());
-                    if (u.getUsername() != null) studentAliases.add(u.getUsername().trim().toLowerCase());
-                    if (u.getEmail() != null) studentAliases.add(u.getEmail().trim().toLowerCase());
-                }
-                StudentDto s = getStudentByUsername(uname);
-                if (s != null) {
-                    if (s.getId() != null) studentAliases.add(String.valueOf(s.getId()).trim().toLowerCase());
-                    if (s.getUserId() != null) studentAliases.add(String.valueOf(s.getUserId()).trim().toLowerCase());
-                    if (s.getFullName() != null) studentAliases.add(s.getFullName().trim().toLowerCase());
-                    if (s.getRollNumber() != null) studentAliases.add(s.getRollNumber().trim().toLowerCase());
-                }
-            } catch (Exception e) {}
-
-            return allComplaints.stream()
-                    .filter(c -> {
-                        String sId = c.getStudentId() != null ? c.getStudentId().trim().toLowerCase() : "";
-                        String sName = c.getStudentName() != null ? c.getStudentName().trim().toLowerCase() : "";
-                        if (!sId.isEmpty() && studentAliases.contains(sId)) return true;
-                        if (!sName.isEmpty() && studentAliases.contains(sName)) return true;
-                        for (String alias : studentAliases) {
-                            if (!alias.isEmpty() && (sName.contains(alias) || alias.contains(sName))) return true;
-                        }
-                        return false;
-                    })
-                    .map(this::mapToComplaintDto)
-                    .collect(Collectors.toList());
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (isStudentOnly(auth)) {
+            return getComplaintsForAuthenticatedStudent(auth.getName());
         }
-
-        return allComplaints.stream().map(this::mapToComplaintDto).collect(Collectors.toList());
+        return complaintRepository.findAll().stream().map(this::mapToComplaintDto).collect(Collectors.toList());
     }
 
     // --- FEEDBACK ---
     @Override
     public Feedback createFeedback(Feedback feedback) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.isAuthenticated() && isStudentOnly(auth)) {
+            StudentIdentity identity = resolveStudentIdentity(auth.getName());
+            feedback.setStudentId(identity.canonicalStudentId());
+        }
+        if (feedback.getCreatedAt() == null) {
+            feedback.setCreatedAt(LocalDateTime.now());
+        }
         return feedbackRepository.save(feedback);
     }
 
@@ -845,45 +1013,61 @@ public class HostelManagementServiceImpl implements HostelManagementService {
 
     @Override
     public Feedback getFeedbackById(Long id) {
-        return feedbackRepository.findById(String.valueOf(id))
+        return getFeedbackById(String.valueOf(id));
+    }
+
+    @Override
+    public Feedback getFeedbackById(String id) {
+        return feedbackRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Feedback not found: " + id));
     }
 
     @Override
+    public List<Feedback> getFeedbacksByStudentId(String studentId) {
+        Set<String> ids = resolveIdsForStudentIdentifier(studentId);
+        if (ids.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return feedbackRepository.findByStudentIdIn(ids);
+    }
+
+    @Override
     public List<Feedback> getFeedbacksByStudent(Long studentId) {
-        return feedbackRepository.findByStudentId(String.valueOf(studentId));
+        if (studentId == null) {
+            return Collections.emptyList();
+        }
+        return getFeedbacksByStudentId(String.valueOf(studentId));
+    }
+
+    @Override
+    public List<Feedback> getFeedbacksForAuthenticatedStudent(String username) {
+        StudentIdentity identity = resolveStudentIdentity(username);
+        if (identity.ownedIds().isEmpty()) {
+            return Collections.emptyList();
+        }
+        return feedbackRepository.findByStudentIdIn(identity.ownedIds());
     }
 
     // --- VISITORS ---
     @Override
     public Visitor registerVisitor(Visitor visitor) {
-        org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.isAuthenticated()) {
-            boolean isStudent = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_STUDENT"));
-            if (isStudent) {
-                try {
-                    StudentDto s = getStudentByUsername(auth.getName());
-                    if (s != null) {
-                        String sId = s.getId() != null ? String.valueOf(s.getId()) : (s.getUserId() != null ? String.valueOf(s.getUserId()) : "1");
-                        if (visitor.getStudentId() == null || visitor.getStudentId().isBlank()) {
-                            visitor.setStudentId(sId);
-                        }
-                        if (visitor.getStudentName() == null || visitor.getStudentName().isBlank()) {
-                            visitor.setStudentName(s.getFullName() != null && !s.getFullName().isBlank() ? s.getFullName() : auth.getName());
-                        }
-                    } else {
-                        User u = userRepository.findByUsername(auth.getName()).orElse(null);
-                        if (u != null) {
-                            if (visitor.getStudentId() == null || visitor.getStudentId().isBlank()) {
-                                visitor.setStudentId(u.getId() != null ? u.getId() : "1");
-                            }
-                            if (visitor.getStudentName() == null || visitor.getStudentName().isBlank()) {
-                                visitor.setStudentName(u.getFullName() != null ? u.getFullName() : u.getUsername());
-                            }
-                        }
-                    }
-                } catch (Exception e) {
-                    log.warn("Failed to bind student info to visitor: {}", e.getMessage());
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.isAuthenticated() && auth.getName() != null && !auth.getName().isBlank()) {
+            StudentIdentity identity = resolveStudentIdentity(auth.getName());
+            if (isStudentOnly(auth)) {
+                // Never allow a student to register a visitor for another student
+                visitor.setStudentId(identity.canonicalStudentId());
+                visitor.setStudentName(identity.fullName());
+                if (visitor.getRoomNumber() == null || visitor.getRoomNumber().isBlank() || "Unassigned".equalsIgnoreCase(visitor.getRoomNumber())) {
+                    visitor.setRoomNumber(identity.roomNumber());
+                }
+                visitor.setStatus("PENDING");
+            } else {
+                if (visitor.getStudentId() == null || visitor.getStudentId().isBlank()) {
+                    visitor.setStudentId(identity.canonicalStudentId());
+                }
+                if (visitor.getStudentName() == null || visitor.getStudentName().isBlank()) {
+                    visitor.setStudentName(identity.fullName());
                 }
             }
         }
@@ -992,146 +1176,113 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         return VisitorLog.builder().id(safeId).status("CHECKED_OUT").build();
     }
 
+    private List<VisitorLog> mapVisitorsToLogs(List<Visitor> registeredVisitors) {
+        Map<String, VisitorLog> mergedMap = new LinkedHashMap<>();
+        for (Visitor v : registeredVisitors) {
+            if (v == null || v.getId() == null) continue;
+
+            String vRoom = v.getRoomNumber();
+            if (vRoom == null || vRoom.isBlank() || vRoom.equalsIgnoreCase("Unassigned")) {
+                Student st = null;
+                if (v.getStudentId() != null && !v.getStudentId().isBlank()) {
+                    st = studentRepository.findById(v.getStudentId()).orElse(null);
+                }
+                vRoom = (st != null && st.getRoomNumber() != null && !st.getRoomNumber().isBlank())
+                        ? st.getRoomNumber()
+                        : "Unassigned";
+            }
+
+            VisitorLog logEntry = VisitorLog.builder()
+                    .id(v.getId())
+                    .visitorId(v.getId())
+                    .visitorName(v.getVisitorName() != null ? v.getVisitorName() : "Visitor")
+                    .studentId(v.getStudentId())
+                    .studentName(v.getStudentName() != null ? v.getStudentName() : "Student")
+                    .roomNumber(vRoom)
+                    .relation(v.getRelationship() != null ? v.getRelationship() : "Parent")
+                    .phone(v.getPhone() != null ? v.getPhone() : "")
+                    .purpose(v.getPurpose() != null ? v.getPurpose() : "Visit")
+                    .checkInTime(v.getInTime() != null ? v.getInTime().toLocalTime().toString() : "—")
+                    .checkOutTime(v.getOutTime() != null ? v.getOutTime().toLocalTime().toString() : "—")
+                    .logDate(v.getInTime() != null ? v.getInTime().toLocalDate() : LocalDate.now())
+                    .status(v.getStatus() != null ? v.getStatus() : "PENDING")
+                    .riskLevel(v.getRiskLevel() != null ? v.getRiskLevel() : "LOW")
+                    .idVerified(v.getIdVerified() != null ? v.getIdVerified() : false)
+                    .build();
+            mergedMap.put(v.getId(), logEntry);
+        }
+        return new ArrayList<>(mergedMap.values());
+    }
+
     @Override
     public List<VisitorLog> getVisitorLogs() {
-        org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        boolean isStudentOnly = auth != null && auth.isAuthenticated() &&
-                auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_STUDENT")) &&
-                auth.getAuthorities().stream().noneMatch(a -> a.getAuthority().equals("ROLE_ADMIN") || a.getAuthority().equals("ROLE_WARDEN"));
-
-        java.util.Set<String> studentAliases = new java.util.HashSet<>();
-        if (isStudentOnly && auth != null) {
-            String uname = auth.getName();
-            if (uname != null) studentAliases.add(uname.trim().toLowerCase());
-            try {
-                User u = userRepository.findByUsername(uname).orElse(null);
-                if (u != null) {
-                    if (u.getId() != null) studentAliases.add(u.getId().trim().toLowerCase());
-                    if (u.getFullName() != null) studentAliases.add(u.getFullName().trim().toLowerCase());
-                    if (u.getUsername() != null) studentAliases.add(u.getUsername().trim().toLowerCase());
-                    if (u.getEmail() != null) studentAliases.add(u.getEmail().trim().toLowerCase());
-                }
-                StudentDto s = getStudentByUsername(uname);
-                if (s != null) {
-                    if (s.getId() != null) studentAliases.add(String.valueOf(s.getId()).trim().toLowerCase());
-                    if (s.getUserId() != null) studentAliases.add(String.valueOf(s.getUserId()).trim().toLowerCase());
-                    if (s.getFullName() != null) studentAliases.add(s.getFullName().trim().toLowerCase());
-                    if (s.getRollNumber() != null) studentAliases.add(s.getRollNumber().trim().toLowerCase());
-                }
-            } catch (Exception e) {}
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (isStudentOnly(auth)) {
+            return getVisitorLogsForAuthenticatedStudent(auth.getName());
         }
-
-        java.util.Map<String, VisitorLog> mergedMap = new java.util.LinkedHashMap<>();
         try {
-            List<Visitor> registeredVisitors = visitorRepository.findAll();
-            for (Visitor v : registeredVisitors) {
-                if (v == null || v.getId() == null) continue;
-
-                if (isStudentOnly) {
-                    boolean matches = false;
-                    String vSid = v.getStudentId() != null ? v.getStudentId().trim().toLowerCase() : "";
-                    String vSName = v.getStudentName() != null ? v.getStudentName().trim().toLowerCase() : "";
-                    
-                    if (!vSid.isEmpty() && studentAliases.contains(vSid)) matches = true;
-                    if (!vSName.isEmpty() && studentAliases.contains(vSName)) matches = true;
-
-                    if (!matches) {
-                        for (String alias : studentAliases) {
-                            if (!alias.isEmpty() && (vSName.contains(alias) || alias.contains(vSName) || vSid.contains(alias) || alias.contains(vSid))) {
-                                matches = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (!matches) continue;
-                }
-
-                String vRoom = v.getRoomNumber();
-                if (vRoom == null || vRoom.isBlank() || vRoom.equalsIgnoreCase("A-101") || vRoom.equalsIgnoreCase("Unassigned")) {
-                    Student st = null;
-                    if (v.getStudentId() != null) {
-                        st = studentRepository.findById(v.getStudentId()).orElse(null);
-                    }
-                    if (st == null && v.getStudentName() != null) {
-                        final String sName = v.getStudentName().trim();
-                        st = studentRepository.findAll().stream()
-                                .filter(s -> s.getFullName() != null && s.getFullName().equalsIgnoreCase(sName))
-                                .findFirst().orElse(null);
-                    }
-                    if (st != null && st.getRoomNumber() != null && !st.getRoomNumber().isBlank()) {
-                        vRoom = st.getRoomNumber();
-                    } else {
-                        vRoom = "D-214";
-                    }
-                }
-
-                VisitorLog logEntry = VisitorLog.builder()
-                        .id(v.getId())
-                        .visitorId(v.getId())
-                        .visitorName(v.getVisitorName() != null ? v.getVisitorName() : "Visitor")
-                        .studentId(v.getStudentId() != null ? v.getStudentId() : "1")
-                        .studentName(v.getStudentName() != null ? v.getStudentName() : "Student")
-                        .roomNumber(vRoom)
-                        .relation(v.getRelationship() != null ? v.getRelationship() : "Parent")
-                        .phone(v.getPhone() != null ? v.getPhone() : "")
-                        .purpose(v.getPurpose() != null ? v.getPurpose() : "Visit")
-                        .checkInTime(v.getInTime() != null ? v.getInTime().toLocalTime().toString() : "—")
-                        .checkOutTime(v.getOutTime() != null ? v.getOutTime().toLocalTime().toString() : "—")
-                        .logDate(v.getInTime() != null ? v.getInTime().toLocalDate() : LocalDate.now())
-                        .status(v.getStatus() != null ? v.getStatus() : "PENDING")
-                        .riskLevel(v.getRiskLevel() != null ? v.getRiskLevel() : "LOW")
-                        .idVerified(v.getIdVerified() != null ? v.getIdVerified() : false)
-                        .build();
-                mergedMap.put(v.getId(), logEntry);
-            }
+            return mapVisitorsToLogs(visitorRepository.findAll());
         } catch (Exception e) {
             log.warn("Failed to fetch registered visitors from repository: {}", e.getMessage());
+            return Collections.emptyList();
         }
-        return new java.util.ArrayList<>(mergedMap.values());
+    }
+
+    @Override
+    public List<VisitorLog> getVisitorLogsForAuthenticatedStudent(String username) {
+        StudentIdentity identity = resolveStudentIdentity(username);
+        if (identity.ownedIds().isEmpty()) {
+            return Collections.emptyList();
+        }
+        try {
+            return mapVisitorsToLogs(visitorRepository.findByStudentIdIn(identity.ownedIds()));
+        } catch (Exception e) {
+            log.warn("Failed to fetch student visitors from repository: {}", e.getMessage());
+            return Collections.emptyList();
+        }
     }
 
     @Override
     public List<VisitorLog> getVisitorLogsByStudent(String studentId) {
-        return getVisitorLogs().stream()
-                .filter(vl -> studentId == null || studentId.isBlank() ||
-                              (vl.getStudentId() != null && vl.getStudentId().equalsIgnoreCase(studentId)) ||
-                              (vl.getStudentName() != null && vl.getStudentName().equalsIgnoreCase(studentId)))
-                .collect(Collectors.toList());
+        Set<String> ids = resolveIdsForStudentIdentifier(studentId);
+        if (ids.isEmpty()) {
+            return Collections.emptyList();
+        }
+        try {
+            return mapVisitorsToLogs(visitorRepository.findByStudentIdIn(ids));
+        } catch (Exception e) {
+            log.warn("Failed to fetch student visitors by ID: {}", e.getMessage());
+            return Collections.emptyList();
+        }
     }
 
     // --- LEAVE REQUESTS ---
     @Override
     public LeaveRequestDto applyLeave(LeaveRequestDto dto) {
-        org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        
-        Student student = null;
-        String sId = dto.getStudentId() != null ? String.valueOf(dto.getStudentId()) : null;
-        if (sId != null && !sId.isBlank()) {
-            student = studentRepository.findById(sId).orElse(null);
-        }
-        if (student == null && auth != null && auth.isAuthenticated()) {
-            StudentDto sDto = getStudentByUsername(auth.getName());
-            if (sDto != null && sDto.getId() != null) {
-                student = studentRepository.findById(String.valueOf(sDto.getId())).orElse(null);
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+
+        String canonicalId = dto.getStudentId() != null ? String.valueOf(dto.getStudentId()) : null;
+        String name = dto.getStudentName();
+        String room = dto.getRoomNumber();
+
+        if (auth != null && auth.isAuthenticated() && auth.getName() != null && !auth.getName().isBlank()) {
+            StudentIdentity identity = resolveStudentIdentity(auth.getName());
+            if (isStudentOnly(auth) || canonicalId == null || canonicalId.isBlank()) {
+                canonicalId = identity.canonicalStudentId();
+            }
+            if (isStudentOnly(auth) || name == null || name.isBlank() || "Student".equalsIgnoreCase(name)) {
+                name = identity.fullName();
+            }
+            if (isStudentOnly(auth) || room == null || room.isBlank() || "Unassigned".equalsIgnoreCase(room)) {
+                room = identity.roomNumber();
             }
         }
-        if (student == null) {
-            List<Student> all = studentRepository.findAll();
-            if (!all.isEmpty()) student = all.get(0);
-        }
 
-        String name = dto.getStudentName();
-        if (name == null || name.isBlank() || name.equalsIgnoreCase("Student")) {
-            name = student != null && student.getFullName() != null ? student.getFullName() : "SHIYAM M";
-        }
-
-        String room = dto.getRoomNumber();
-        if (room == null || room.isBlank() || room.equalsIgnoreCase("Unassigned")) {
-            room = student != null && student.getRoomNumber() != null ? student.getRoomNumber() : "D-214";
-        }
+        if (name == null || name.isBlank()) name = "Student";
+        if (room == null || room.isBlank()) room = "Unassigned";
 
         LeaveRequest leaveRequest = LeaveRequest.builder()
-                .studentId(student != null ? String.valueOf(student.getId()) : (sId != null ? sId : "1"))
+                .studentId(canonicalId)
                 .studentName(name)
                 .roomNumber(room)
                 .startDate(dto.getStartDate())
@@ -1159,59 +1310,51 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     }
 
     @Override
-    public List<LeaveRequestDto> getLeaveRequestsByStudent(Long studentId) {
-        List<LeaveRequest> list = leaveRequestRepository.findByStudentId(String.valueOf(studentId));
-        if (list.isEmpty()) {
-            list = leaveRequestRepository.findAll();
+    public LeaveRequestDto getLeaveRequestById(String leaveId) {
+        LeaveRequest leaveRequest = leaveRequestRepository.findById(leaveId)
+                .orElseThrow(() -> new ResourceNotFoundException("Leave request not found: " + leaveId));
+        return mapToLeaveRequestDto(leaveRequest);
+    }
+
+    @Override
+    public List<LeaveRequestDto> getLeaveRequestsByStudentId(String studentId) {
+        Set<String> ids = resolveIdsForStudentIdentifier(studentId);
+        if (ids.isEmpty()) {
+            return Collections.emptyList();
         }
-        return list.stream().map(this::mapToLeaveRequestDto).collect(Collectors.toList());
+        return leaveRequestRepository.findByStudentIdIn(ids).stream()
+                .map(this::mapToLeaveRequestDto)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public List<LeaveRequestDto> getLeaveRequestsByStudent(Long studentId) {
+        if (studentId == null) {
+            return Collections.emptyList();
+        }
+        return getLeaveRequestsByStudentId(String.valueOf(studentId));
+    }
+
+    @Override
+    public List<LeaveRequestDto> getLeaveRequestsForAuthenticatedStudent(String username) {
+        StudentIdentity identity = resolveStudentIdentity(username);
+        if (identity.ownedIds().isEmpty()) {
+            return Collections.emptyList();
+        }
+        return leaveRequestRepository.findByStudentIdIn(identity.ownedIds()).stream()
+                .map(this::mapToLeaveRequestDto)
+                .collect(Collectors.toList());
     }
 
     @Override
     public List<LeaveRequestDto> getAllLeaveRequests() {
-        org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        boolean isStudentOnly = auth != null && auth.isAuthenticated() &&
-                auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_STUDENT")) &&
-                auth.getAuthorities().stream().noneMatch(a -> a.getAuthority().equals("ROLE_ADMIN") || a.getAuthority().equals("ROLE_WARDEN"));
-
-        List<LeaveRequest> allLeaves = leaveRequestRepository.findAll();
-        if (isStudentOnly && auth != null) {
-            java.util.Set<String> studentAliases = new java.util.HashSet<>();
-            String uname = auth.getName();
-            if (uname != null) studentAliases.add(uname.trim().toLowerCase());
-            try {
-                User u = userRepository.findByUsername(uname).orElse(null);
-                if (u != null) {
-                    if (u.getId() != null) studentAliases.add(u.getId().trim().toLowerCase());
-                    if (u.getFullName() != null) studentAliases.add(u.getFullName().trim().toLowerCase());
-                    if (u.getUsername() != null) studentAliases.add(u.getUsername().trim().toLowerCase());
-                    if (u.getEmail() != null) studentAliases.add(u.getEmail().trim().toLowerCase());
-                }
-                StudentDto s = getStudentByUsername(uname);
-                if (s != null) {
-                    if (s.getId() != null) studentAliases.add(String.valueOf(s.getId()).trim().toLowerCase());
-                    if (s.getUserId() != null) studentAliases.add(String.valueOf(s.getUserId()).trim().toLowerCase());
-                    if (s.getFullName() != null) studentAliases.add(s.getFullName().trim().toLowerCase());
-                    if (s.getRollNumber() != null) studentAliases.add(s.getRollNumber().trim().toLowerCase());
-                }
-            } catch (Exception e) {}
-
-            return allLeaves.stream()
-                    .filter(l -> {
-                        String sId = l.getStudentId() != null ? l.getStudentId().trim().toLowerCase() : "";
-                        String sName = l.getStudentName() != null ? l.getStudentName().trim().toLowerCase() : "";
-                        if (!sId.isEmpty() && studentAliases.contains(sId)) return true;
-                        if (!sName.isEmpty() && studentAliases.contains(sName)) return true;
-                        for (String alias : studentAliases) {
-                            if (!alias.isEmpty() && (sName.contains(alias) || alias.contains(sName))) return true;
-                        }
-                        return false;
-                    })
-                    .map(this::mapToLeaveRequestDto)
-                    .collect(Collectors.toList());
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (isStudentOnly(auth)) {
+            return getLeaveRequestsForAuthenticatedStudent(auth.getName());
         }
-
-        return allLeaves.stream().map(this::mapToLeaveRequestDto).collect(Collectors.toList());
+        return leaveRequestRepository.findAll().stream()
+                .map(this::mapToLeaveRequestDto)
+                .collect(Collectors.toList());
     }
 
     // --- MESS MANAGEMENT ---
@@ -1286,33 +1429,23 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         String studentId = feedback.getStudentId();
         String studentName = feedback.getStudentName();
 
-        org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.isAuthenticated()) {
-            String uname = auth.getName();
-            if (uname != null && !uname.isBlank()) {
-                User u = userRepository.findByUsername(uname).orElse(null);
-                if (u != null) {
-                    if (studentName == null || studentName.isBlank() || "Student".equalsIgnoreCase(studentName)) {
-                        studentName = u.getFullName() != null ? u.getFullName() : u.getUsername();
-                    }
-                }
-                StudentDto s = getStudentByUsername(uname);
-                if (s != null) {
-                    if (s.getId() != null) studentId = String.valueOf(s.getId());
-                    if ((studentName == null || studentName.isBlank() || "Student".equalsIgnoreCase(studentName)) && s.getFullName() != null) {
-                        studentName = s.getFullName();
-                    }
-                }
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.isAuthenticated() && auth.getName() != null && !auth.getName().isBlank()) {
+            StudentIdentity identity = resolveStudentIdentity(auth.getName());
+            if (isStudentOnly(auth) || studentId == null || studentId.isBlank()) {
+                studentId = identity.canonicalStudentId();
+            }
+            if (isStudentOnly(auth) || studentName == null || studentName.isBlank() || "Student".equalsIgnoreCase(studentName)) {
+                studentName = identity.fullName();
             }
         }
 
-        final String finalStudentId = (studentId == null || studentId.isBlank()) ? "1" : studentId;
-        final String finalStudentName = (studentName == null || studentName.isBlank()) ? "SHIYAM M" : studentName;
+        final String finalStudentId = (studentId == null || studentId.isBlank()) ? "unknown" : studentId;
+        final String finalStudentName = (studentName == null || studentName.isBlank()) ? "Student" : studentName;
         final String todayDate = feedback.getDate() != null ? feedback.getDate() : java.time.LocalDate.now().toString();
 
         MessFeedback existing = messFeedbackRepository.findByStudentIdAndDate(finalStudentId, todayDate)
-                .orElseGet(() -> messFeedbackRepository.findByStudentNameAndDate(finalStudentName, todayDate)
-                        .orElse(null));
+                .orElse(null);
 
         if (existing == null) {
             existing = MessFeedback.builder()
@@ -1378,6 +1511,15 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     @Override
     public List<MessFeedback> getAllMessFeedback() {
         return messFeedbackRepository.findAll();
+    }
+
+    @Override
+    public List<MessFeedback> getMessFeedbackForAuthenticatedStudent(String username) {
+        StudentIdentity identity = resolveStudentIdentity(username);
+        if (identity.ownedIds().isEmpty()) {
+            return Collections.emptyList();
+        }
+        return messFeedbackRepository.findByStudentIdIn(identity.ownedIds());
     }
 
     @Override
@@ -1519,71 +1661,52 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     // --- DASHBOARDS ---
     @Override
     public DashboardMetricsDto getStudentDashboard(String username) {
-        long totalStudents = studentRepository.count();
-        long totalWardens = wardenRepository.count();
-        long totalRooms = roomRepository.count();
-        long occupiedRooms = roomRepository.findAll().stream()
-                .filter(r -> "FULL".equalsIgnoreCase(r.getStatus()) || "OCCUPIED".equalsIgnoreCase(r.getStatus()) || (r.getOccupiedBeds() != null && r.getOccupiedBeds() > 0))
-                .count();
-
-        long availableBeds = roomRepository.findAll().stream()
-                .mapToLong(r -> {
-                    int cap = r.getCapacity() != null ? r.getCapacity() : 2;
-                    int occ = r.getOccupiedBeds() != null ? r.getOccupiedBeds() : 0;
-                    return Math.max(0, cap - occ);
-                }).sum();
-
         long pendingComplaints = 0L;
         long pendingLeaves = 0L;
         long activeVisitors = 0L;
-        double todayAttendanceRate = 100.0;
+        double todayAttendanceRate = 0.0;
 
         try {
-            StudentDto student = getStudentByUsername(username);
-            if (student != null && student.getId() != null) {
-                String studentIdStr = String.valueOf(student.getId());
-
-                pendingComplaints = complaintRepository.findByStudentId(studentIdStr).stream()
-                        .filter(c -> c.getStatus() != null && !"RESOLVED".equalsIgnoreCase(c.getStatus())).count();
-
-                pendingLeaves = leaveRequestRepository.findByStudentId(studentIdStr).stream()
-                        .filter(l -> l.getStatus() != null && "PENDING".equalsIgnoreCase(l.getStatus())).count();
-
-                activeVisitors = visitorRepository.findByStudentId(studentIdStr).stream()
-                        .filter(v -> v.getStatus() != null && ("PENDING".equalsIgnoreCase(v.getStatus()) || "APPROVED".equalsIgnoreCase(v.getStatus()) || "ACTIVE".equalsIgnoreCase(v.getStatus()) || "CHECKED_IN".equalsIgnoreCase(v.getStatus())))
+            StudentIdentity identity = resolveStudentIdentity(username);
+            if (!identity.ownedIds().isEmpty()) {
+                pendingComplaints = complaintRepository.findByStudentIdIn(identity.ownedIds()).stream()
+                        .filter(c -> c.getStatus() != null && !"RESOLVED".equalsIgnoreCase(c.getStatus()))
                         .count();
 
-                List<Attendance> studentAtt = attendanceRepository.findByStudentId(studentIdStr);
+                pendingLeaves = leaveRequestRepository.findByStudentIdIn(identity.ownedIds()).stream()
+                        .filter(l -> l.getStatus() != null && "PENDING".equalsIgnoreCase(l.getStatus()))
+                        .count();
+
+                activeVisitors = visitorRepository.findByStudentIdIn(identity.ownedIds()).stream()
+                        .filter(v -> v.getStatus() != null && ("PENDING".equalsIgnoreCase(v.getStatus())
+                                || "APPROVED".equalsIgnoreCase(v.getStatus())
+                                || "ACTIVE".equalsIgnoreCase(v.getStatus())
+                                || "CHECKED_IN".equalsIgnoreCase(v.getStatus())))
+                        .count();
+
+                List<Attendance> studentAtt = attendanceRepository.findByStudentIdIn(identity.ownedIds());
                 if (studentAtt != null && !studentAtt.isEmpty()) {
-                    long presentCount = studentAtt.stream()
+                    Map<LocalDate, Attendance> byDate = new LinkedHashMap<>();
+                    for (Attendance a : studentAtt) {
+                        LocalDate d = a.getAttendanceDate() != null ? a.getAttendanceDate() : LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
+                        byDate.put(d, a);
+                    }
+                    long presentCount = byDate.values().stream()
                             .filter(a -> "PRESENT".equalsIgnoreCase(a.getStatus()))
                             .count();
-                    todayAttendanceRate = Math.round(((double) presentCount / studentAtt.size()) * 100.0);
-                } else {
-                    long totalAtt = attendanceRepository.count();
-                    if (totalAtt > 0) {
-                        long presentCount = attendanceRepository.findAll().stream()
-                                .filter(a -> "PRESENT".equalsIgnoreCase(a.getStatus()))
-                                .count();
-                        todayAttendanceRate = Math.round(((double) presentCount / totalAtt) * 100.0);
-                    }
+                    todayAttendanceRate = Math.round(((double) presentCount / byDate.size()) * 100.0);
                 }
-            } else {
-                pendingComplaints = complaintRepository.findByStatus("PENDING").size();
-                pendingLeaves = leaveRequestRepository.findByStatus("PENDING").size();
             }
         } catch (Exception e) {
-            log.warn("Could not calculate student specific metrics for username: {}, falling back to system defaults", username, e);
-            pendingComplaints = complaintRepository.findByStatus("PENDING").size();
-            pendingLeaves = leaveRequestRepository.findByStatus("PENDING").size();
+            log.warn("Could not calculate student specific metrics for username: {}", username, e);
         }
 
         return DashboardMetricsDto.builder()
-                .totalStudents(totalStudents)
-                .totalWardens(totalWardens)
-                .totalRooms(totalRooms)
-                .occupiedRooms(occupiedRooms)
-                .availableBeds(availableBeds)
+                .totalStudents(1L)
+                .totalWardens(0L)
+                .totalRooms(0L)
+                .occupiedRooms(0L)
+                .availableBeds(0L)
                 .pendingComplaints(pendingComplaints)
                 .pendingLeaveRequests(pendingLeaves)
                 .activeVisitors(activeVisitors)
@@ -1854,13 +1977,15 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     }
 
     private ComplaintDto mapToComplaintDto(Complaint c) {
-        Long sId = null;
+        Object mappedStudentId = c.getStudentId();
         try {
-            if (c.getStudentId() != null) sId = Long.parseLong(c.getStudentId().replaceAll("\\D+", ""));
+            if (c.getStudentId() != null && c.getStudentId().matches("\\d+")) {
+                mappedStudentId = Long.parseLong(c.getStudentId());
+            }
         } catch (Exception e) {}
         return ComplaintDto.builder()
                 .id(c.getId())
-                .studentId(sId)
+                .studentId(mappedStudentId)
                 .studentName(c.getStudentName())
                 .roomNumber(c.getRoomNumber())
                 .category(c.getCategory())
@@ -1887,32 +2012,20 @@ public class HostelManagementServiceImpl implements HostelManagementService {
             if (l.getStudentId() != null && !l.getStudentId().isBlank()) {
                 student = studentRepository.findById(l.getStudentId()).orElse(null);
             }
-            if (student == null) {
-                List<Student> all = studentRepository.findAll();
-                if (!all.isEmpty()) student = all.get(0);
-            }
-            resolvedName = (student != null && student.getFullName() != null && !student.getFullName().isBlank()) 
-                    ? student.getFullName() 
-                    : "SHIYAM M";
+            resolvedName = (student != null && student.getFullName() != null && !student.getFullName().isBlank())
+                    ? student.getFullName()
+                    : "Student";
         }
 
         String resolvedRoom = l.getRoomNumber();
-        if (resolvedRoom == null || resolvedRoom.isBlank() || resolvedRoom.equalsIgnoreCase("Unassigned") || resolvedRoom.equalsIgnoreCase("A-101")) {
+        if (resolvedRoom == null || resolvedRoom.isBlank() || resolvedRoom.equalsIgnoreCase("Unassigned")) {
             Student student = null;
             if (l.getStudentId() != null && !l.getStudentId().isBlank()) {
                 student = studentRepository.findById(l.getStudentId()).orElse(null);
             }
-            if (student == null && l.getStudentName() != null) {
-                final String sName = l.getStudentName().trim();
-                student = studentRepository.findAll().stream()
-                        .filter(s -> s.getFullName() != null && s.getFullName().equalsIgnoreCase(sName))
-                        .findFirst().orElse(null);
-            }
-            if (student == null) {
-                List<Student> all = studentRepository.findAll();
-                if (!all.isEmpty()) student = all.get(0);
-            }
-            resolvedRoom = (student != null && student.getRoomNumber() != null) ? student.getRoomNumber() : "D-214";
+            resolvedRoom = (student != null && student.getRoomNumber() != null && !student.getRoomNumber().isBlank())
+                    ? student.getRoomNumber()
+                    : "Unassigned";
         }
 
         return LeaveRequestDto.builder()
@@ -1974,33 +2087,41 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     }
 
     @Override
-    public AISafetyAnalyticsDto getAISafetyAnalytics(org.springframework.security.core.Authentication auth) {
-        List<java.util.Map<String, Object>> alerts = new java.util.ArrayList<>();
-        List<java.util.Map<String, Object>> attendanceRisks = new java.util.ArrayList<>();
-        java.util.Map<String, Object> utilitySpikes = new java.util.HashMap<>();
-        List<java.util.Map<String, Object>> visitorRisks = new java.util.ArrayList<>();
+    public AISafetyAnalyticsDto getAISafetyAnalytics(Authentication auth) {
+        List<Map<String, Object>> alerts = new ArrayList<>();
+        List<Map<String, Object>> attendanceRisks = new ArrayList<>();
+        Map<String, Object> utilitySpikes = new HashMap<>();
+        List<Map<String, Object>> visitorRisks = new ArrayList<>();
 
-        List<Complaint> complaints = complaintRepository.findAll();
+        List<Complaint> complaints;
+        if (isStudentOnly(auth)) {
+            StudentIdentity identity = resolveStudentIdentity(auth.getName());
+            complaints = identity.ownedIds().isEmpty()
+                    ? Collections.emptyList()
+                    : complaintRepository.findByStudentIdIn(identity.ownedIds());
+        } else {
+            complaints = complaintRepository.findAll();
+        }
         long pendingPlumbing = complaints.stream()
                 .filter(c -> "PENDING".equalsIgnoreCase(c.getStatus()) && c.getCategory() != null && c.getCategory().toUpperCase().contains("PLUMB"))
                 .count();
 
         if (pendingPlumbing > 0) {
-            java.util.Map<String, Object> alert1 = new java.util.HashMap<>();
+            Map<String, Object> alert1 = new HashMap<>();
             alert1.put("id", "ALT-101");
             alert1.put("title", "Active Plumbing Complaints Detected");
             alert1.put("category", "Infrastructure Safety");
             alert1.put("riskLevel", "Low");
-            alert1.put("description", pendingPlumbing + " unresolved plumbing complaint(s) logged in block.");
+            alert1.put("description", pendingPlumbing + " unresolved plumbing complaint(s) logged.");
             alert1.put("recommendation", "Dispatch maintenance team to inspect water leakage risks.");
             alerts.add(alert1);
         } else {
-            java.util.Map<String, Object> alert1 = new java.util.HashMap<>();
+            Map<String, Object> alert1 = new HashMap<>();
             alert1.put("id", "ALT-100");
             alert1.put("title", "All Hostels Operating Safely");
             alert1.put("category", "General Safety");
             alert1.put("riskLevel", "Low");
-            alert1.put("description", "No active high-risk safety hazards detected across blocks.");
+            alert1.put("description", "No active high-risk safety hazards detected.");
             alert1.put("recommendation", "Continue routine block inspections.");
             alerts.add(alert1);
         }

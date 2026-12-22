@@ -60,7 +60,18 @@ export function useAuth() {
     };
   }, []);
 
+  const clearCachedHostelStorage = () => {
+    Object.keys(localStorage).forEach((key) => {
+      if (key.startsWith("hostel_")) {
+        localStorage.removeItem(key);
+      }
+    });
+  };
+
   const login = (userRole, name, accessToken, refreshToken = null, userObj = null) => {
+    // Clear any cached data from a previous account before establishing the new session
+    clearCachedHostelStorage();
+
     const normalizedRole = (userRole || "student").toLowerCase().replace("role_", "");
     const cleanName = getSanitizedUsername(userObj || name, name);
     setRole(normalizedRole);
@@ -81,19 +92,17 @@ export function useAuth() {
       storeObj.username = cleanName;
     }
     localStorage.setItem("user", JSON.stringify(storeObj));
+    window.dispatchEvent(new Event("authSessionChanged"));
   };
 
   const logout = async () => {
     localStorage.removeItem("token");
     localStorage.removeItem("refreshToken");
     localStorage.removeItem("user");
-    Object.keys(localStorage).forEach((key) => {
-      if (key.startsWith("hostel_")) {
-        localStorage.removeItem(key);
-      }
-    });
+    clearCachedHostelStorage();
     setLoggedIn(false);
     setUserName("");
+    window.dispatchEvent(new Event("authSessionChanged"));
 
     try {
       await authService.logout();
