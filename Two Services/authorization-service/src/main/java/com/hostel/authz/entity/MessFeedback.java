@@ -2,6 +2,7 @@ package com.hostel.authz.entity;
 
 import lombok.*;
 import org.springframework.data.annotation.Id;
+import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.LocalDateTime;
@@ -16,8 +17,10 @@ public class MessFeedback {
     @Id
     private String id;
 
+    @Indexed
     private String studentId;
     private String studentName;
+    @Indexed
     private String date;
 
     private Integer breakfastRating;

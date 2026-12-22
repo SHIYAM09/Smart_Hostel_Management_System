@@ -10,5 +10,6 @@ import java.util.List;
 public interface NotificationRepository extends MongoRepository<Notification, String> {
     List<Notification> findByForRoleOrForRole(String role1, String role2);
     List<Notification> findByUserIdOrderByCreatedAtDesc(String userId);
+    List<Notification> findAllByOrderByCreatedAtDesc();
     List<Notification> findByReadFalse();
 }

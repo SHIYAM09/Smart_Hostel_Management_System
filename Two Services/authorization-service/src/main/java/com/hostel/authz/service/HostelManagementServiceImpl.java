@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
 @Service
@@ -106,10 +107,8 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         String safe = username.trim();
         User user = userRepository.findByUsername(safe)
                 .or(() -> userRepository.findByEmail(safe))
-                .or(() -> userRepository.findAll().stream()
-                        .filter(u -> (u.getUsername() != null && u.getUsername().equalsIgnoreCase(safe)) ||
-                                     (u.getEmail() != null && u.getEmail().equalsIgnoreCase(safe)))
-                        .findFirst())
+                .or(() -> userRepository.findByUsernameIgnoreCase(safe))
+                .or(() -> userRepository.findByEmailIgnoreCase(safe))
                 .orElse(null);
 
         String finalName = user != null && user.getFullName() != null && !user.getFullName().isBlank() ? user.getFullName().trim() : safe;
@@ -526,7 +525,11 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     @Override
     public List<WardenDto> getAllWardens() {
         List<Warden> wardens = wardenRepository.findAll();
-        return wardens.stream().map(this::mapToWardenDto).collect(Collectors.toList());
+        if (wardens.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Student> allStudents = studentRepository.findAll();
+        return wardens.stream().map(w -> mapToWardenDto(w, allStudents)).collect(Collectors.toList());
     }
 
     // --- ADMINS ---
@@ -636,7 +639,17 @@ public class HostelManagementServiceImpl implements HostelManagementService {
 
     @Override
     public List<RoomDto> getAllRooms() {
-        return roomRepository.findAll().stream().map(this::mapToRoomDto).collect(Collectors.toList());
+        List<Room> rooms = roomRepository.findAll();
+        if (rooms.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Map<String, Integer> occupancyByRoom = new HashMap<>();
+        for (Student s : studentRepository.findAll()) {
+            if (s.getRoomNumber() != null && !s.getRoomNumber().isBlank() && !"INACTIVE".equalsIgnoreCase(s.getStatus())) {
+                occupancyByRoom.merge(s.getRoomNumber().trim().toUpperCase(), 1, Integer::sum);
+            }
+        }
+        return rooms.stream().map(r -> mapToRoomDto(r, occupancyByRoom)).collect(Collectors.toList());
     }
 
     @Override
@@ -1177,18 +1190,35 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     }
 
     private List<VisitorLog> mapVisitorsToLogs(List<Visitor> registeredVisitors) {
+        if (registeredVisitors == null || registeredVisitors.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        Set<String> missingRoomStudentIds = new LinkedHashSet<>();
+        for (Visitor v : registeredVisitors) {
+            if (v != null && (v.getRoomNumber() == null || v.getRoomNumber().isBlank() || "Unassigned".equalsIgnoreCase(v.getRoomNumber()))
+                    && v.getStudentId() != null && !v.getStudentId().isBlank()) {
+                missingRoomStudentIds.add(v.getStudentId());
+            }
+        }
+
+        Map<String, String> roomByStudentId = new HashMap<>();
+        if (!missingRoomStudentIds.isEmpty()) {
+            for (Student st : studentRepository.findAllById(missingRoomStudentIds)) {
+                if (st != null && st.getId() != null && st.getRoomNumber() != null && !st.getRoomNumber().isBlank()) {
+                    roomByStudentId.put(st.getId(), st.getRoomNumber());
+                }
+            }
+        }
+
         Map<String, VisitorLog> mergedMap = new LinkedHashMap<>();
         for (Visitor v : registeredVisitors) {
             if (v == null || v.getId() == null) continue;
 
             String vRoom = v.getRoomNumber();
             if (vRoom == null || vRoom.isBlank() || vRoom.equalsIgnoreCase("Unassigned")) {
-                Student st = null;
-                if (v.getStudentId() != null && !v.getStudentId().isBlank()) {
-                    st = studentRepository.findById(v.getStudentId()).orElse(null);
-                }
-                vRoom = (st != null && st.getRoomNumber() != null && !st.getRoomNumber().isBlank())
-                        ? st.getRoomNumber()
+                vRoom = (v.getStudentId() != null && roomByStudentId.containsKey(v.getStudentId()))
+                        ? roomByStudentId.get(v.getStudentId())
                         : "Unassigned";
             }
 
@@ -1625,6 +1655,10 @@ public class HostelManagementServiceImpl implements HostelManagementService {
 
     @Override
     public List<Notification> getAllNotifications() {
+        List<Notification> sorted = notificationRepository.findAllByOrderByCreatedAtDesc();
+        if (sorted != null && !sorted.isEmpty()) {
+            return sorted;
+        }
         return notificationRepository.findAll().stream()
                 .sorted((a, b) -> {
                     if (a.getCreatedAt() == null || b.getCreatedAt() == null) return 0;
@@ -1669,22 +1703,36 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         try {
             StudentIdentity identity = resolveStudentIdentity(username);
             if (!identity.ownedIds().isEmpty()) {
-                pendingComplaints = complaintRepository.findByStudentIdIn(identity.ownedIds()).stream()
-                        .filter(c -> c.getStatus() != null && !"RESOLVED".equalsIgnoreCase(c.getStatus()))
-                        .count();
+                final Set<String> ownedIds = identity.ownedIds();
 
-                pendingLeaves = leaveRequestRepository.findByStudentIdIn(identity.ownedIds()).stream()
-                        .filter(l -> l.getStatus() != null && "PENDING".equalsIgnoreCase(l.getStatus()))
-                        .count();
+                CompletableFuture<Long> complaintsFuture = CompletableFuture.supplyAsync(() ->
+                        complaintRepository.findByStudentIdIn(ownedIds).stream()
+                                .filter(c -> c.getStatus() != null && !"RESOLVED".equalsIgnoreCase(c.getStatus()))
+                                .count());
 
-                activeVisitors = visitorRepository.findByStudentIdIn(identity.ownedIds()).stream()
-                        .filter(v -> v.getStatus() != null && ("PENDING".equalsIgnoreCase(v.getStatus())
-                                || "APPROVED".equalsIgnoreCase(v.getStatus())
-                                || "ACTIVE".equalsIgnoreCase(v.getStatus())
-                                || "CHECKED_IN".equalsIgnoreCase(v.getStatus())))
-                        .count();
+                CompletableFuture<Long> leavesFuture = CompletableFuture.supplyAsync(() ->
+                        leaveRequestRepository.findByStudentIdIn(ownedIds).stream()
+                                .filter(l -> l.getStatus() != null && "PENDING".equalsIgnoreCase(l.getStatus()))
+                                .count());
 
-                List<Attendance> studentAtt = attendanceRepository.findByStudentIdIn(identity.ownedIds());
+                CompletableFuture<Long> visitorsFuture = CompletableFuture.supplyAsync(() ->
+                        visitorRepository.findByStudentIdIn(ownedIds).stream()
+                                .filter(v -> v.getStatus() != null && ("PENDING".equalsIgnoreCase(v.getStatus())
+                                        || "APPROVED".equalsIgnoreCase(v.getStatus())
+                                        || "ACTIVE".equalsIgnoreCase(v.getStatus())
+                                        || "CHECKED_IN".equalsIgnoreCase(v.getStatus())))
+                                .count());
+
+                CompletableFuture<List<Attendance>> attendanceFuture = CompletableFuture.supplyAsync(() ->
+                        attendanceRepository.findByStudentIdIn(ownedIds));
+
+                CompletableFuture.allOf(complaintsFuture, leavesFuture, visitorsFuture, attendanceFuture).join();
+
+                pendingComplaints = complaintsFuture.get();
+                pendingLeaves = leavesFuture.get();
+                activeVisitors = visitorsFuture.get();
+
+                List<Attendance> studentAtt = attendanceFuture.get();
                 if (studentAtt != null && !studentAtt.isEmpty()) {
                     Map<LocalDate, Attendance> byDate = new LinkedHashMap<>();
                     for (Attendance a : studentAtt) {
@@ -1714,104 +1762,73 @@ public class HostelManagementServiceImpl implements HostelManagementService {
                 .build();
     }
 
-    @Override
-    public DashboardMetricsDto getWardenDashboard(String username) {
-        long totalStudents = studentRepository.count();
-        long totalWardens = wardenRepository.count();
-        long totalRooms = roomRepository.count();
-        long occupiedRooms = roomRepository.findAll().stream()
+    private DashboardMetricsDto buildStaffDashboardMetrics() {
+        CompletableFuture<Long> studentCountFuture = CompletableFuture.supplyAsync(studentRepository::count);
+        CompletableFuture<Long> wardenCountFuture = CompletableFuture.supplyAsync(wardenRepository::count);
+        CompletableFuture<List<Room>> roomsFuture = CompletableFuture.supplyAsync(roomRepository::findAll);
+        CompletableFuture<Long> complaintsFuture = CompletableFuture.supplyAsync(() ->
+                complaintRepository.findAll().stream()
+                        .filter(c -> c.getStatus() != null && !"RESOLVED".equalsIgnoreCase(c.getStatus())).count());
+        CompletableFuture<Long> leavesFuture = CompletableFuture.supplyAsync(() ->
+                (long) leaveRequestRepository.findByStatus("PENDING").size());
+        CompletableFuture<Long> visitorsFuture = CompletableFuture.supplyAsync(() -> {
+            long count = visitorLogRepository.count();
+            if (count == 0) {
+                count = visitorRepository.findAll().stream()
+                        .filter(v -> v.getStatus() != null && ("PENDING".equalsIgnoreCase(v.getStatus())
+                                || "APPROVED".equalsIgnoreCase(v.getStatus())
+                                || "ACTIVE".equalsIgnoreCase(v.getStatus())
+                                || "CHECKED_IN".equalsIgnoreCase(v.getStatus())))
+                        .count();
+            }
+            return count;
+        });
+        CompletableFuture<List<Attendance>> attendanceFuture = CompletableFuture.supplyAsync(attendanceRepository::findAll);
+
+        CompletableFuture.allOf(
+                studentCountFuture, wardenCountFuture, roomsFuture,
+                complaintsFuture, leavesFuture, visitorsFuture, attendanceFuture
+        ).join();
+
+        List<Room> allRooms = roomsFuture.join();
+        long occupiedRooms = allRooms.stream()
                 .filter(r -> "FULL".equalsIgnoreCase(r.getStatus()) || "OCCUPIED".equalsIgnoreCase(r.getStatus()) || (r.getOccupiedBeds() != null && r.getOccupiedBeds() > 0))
                 .count();
-
-        long availableBeds = roomRepository.findAll().stream()
+        long availableBeds = allRooms.stream()
                 .mapToLong(r -> {
                     int cap = r.getCapacity() != null ? r.getCapacity() : 2;
                     int occ = r.getOccupiedBeds() != null ? r.getOccupiedBeds() : 0;
                     return Math.max(0, cap - occ);
                 }).sum();
 
-        long pendingComplaints = complaintRepository.findAll().stream()
-                .filter(c -> c.getStatus() != null && !"RESOLVED".equalsIgnoreCase(c.getStatus())).count();
-        long pendingLeaves = leaveRequestRepository.findAll().stream()
-                .filter(l -> l.getStatus() != null && "PENDING".equalsIgnoreCase(l.getStatus())).count();
-
-        long activeVisitors = visitorLogRepository.count();
-        if (activeVisitors == 0) {
-            activeVisitors = visitorRepository.findAll().stream()
-                    .filter(v -> v.getStatus() != null && ("PENDING".equalsIgnoreCase(v.getStatus()) || "APPROVED".equalsIgnoreCase(v.getStatus()) || "ACTIVE".equalsIgnoreCase(v.getStatus()) || "CHECKED_IN".equalsIgnoreCase(v.getStatus())))
-                    .count();
-        }
-
+        List<Attendance> allAtt = attendanceFuture.join();
         double todayAttendanceRate = 100.0;
-        long totalAtt = attendanceRepository.count();
-        if (totalAtt > 0) {
-            long presentCount = attendanceRepository.findAll().stream()
-                    .filter(a -> "PRESENT".equalsIgnoreCase(a.getStatus()))
-                    .count();
-            todayAttendanceRate = Math.round(((double) presentCount / totalAtt) * 100.0);
+        if (!allAtt.isEmpty()) {
+            long presentCount = allAtt.stream().filter(a -> "PRESENT".equalsIgnoreCase(a.getStatus())).count();
+            todayAttendanceRate = Math.round(((double) presentCount / allAtt.size()) * 100.0);
         }
 
         return DashboardMetricsDto.builder()
-                .totalStudents(totalStudents)
-                .totalWardens(totalWardens)
-                .totalRooms(totalRooms)
+                .totalStudents(studentCountFuture.join())
+                .totalWardens(wardenCountFuture.join())
+                .totalRooms((long) allRooms.size())
                 .occupiedRooms(occupiedRooms)
                 .availableBeds(availableBeds)
-                .pendingComplaints(pendingComplaints)
-                .pendingLeaveRequests(pendingLeaves)
-                .activeVisitors(activeVisitors)
+                .pendingComplaints(complaintsFuture.join())
+                .pendingLeaveRequests(leavesFuture.join())
+                .activeVisitors(visitorsFuture.join())
                 .todayAttendanceRate(todayAttendanceRate)
                 .build();
     }
 
     @Override
+    public DashboardMetricsDto getWardenDashboard(String username) {
+        return buildStaffDashboardMetrics();
+    }
+
+    @Override
     public DashboardMetricsDto getAdminDashboard(String username) {
-        long totalStudents = studentRepository.count();
-        long totalWardens = wardenRepository.count();
-        long totalRooms = roomRepository.count();
-        long occupiedRooms = roomRepository.findAll().stream()
-                .filter(r -> "FULL".equalsIgnoreCase(r.getStatus()) || "OCCUPIED".equalsIgnoreCase(r.getStatus()) || (r.getOccupiedBeds() != null && r.getOccupiedBeds() > 0))
-                .count();
-
-        long availableBeds = roomRepository.findAll().stream()
-                .mapToLong(r -> {
-                    int cap = r.getCapacity() != null ? r.getCapacity() : 2;
-                    int occ = r.getOccupiedBeds() != null ? r.getOccupiedBeds() : 0;
-                    return Math.max(0, cap - occ);
-                }).sum();
-
-        long pendingComplaints = complaintRepository.findAll().stream()
-                .filter(c -> c.getStatus() != null && !"RESOLVED".equalsIgnoreCase(c.getStatus())).count();
-        long pendingLeaves = leaveRequestRepository.findAll().stream()
-                .filter(l -> l.getStatus() != null && "PENDING".equalsIgnoreCase(l.getStatus())).count();
-
-        long activeVisitors = visitorLogRepository.count();
-        if (activeVisitors == 0) {
-            activeVisitors = visitorRepository.findAll().stream()
-                    .filter(v -> v.getStatus() != null && ("PENDING".equalsIgnoreCase(v.getStatus()) || "APPROVED".equalsIgnoreCase(v.getStatus()) || "ACTIVE".equalsIgnoreCase(v.getStatus()) || "CHECKED_IN".equalsIgnoreCase(v.getStatus())))
-                    .count();
-        }
-
-        double todayAttendanceRate = 100.0;
-        long totalAtt = attendanceRepository.count();
-        if (totalAtt > 0) {
-            long presentCount = attendanceRepository.findAll().stream()
-                    .filter(a -> "PRESENT".equalsIgnoreCase(a.getStatus()))
-                    .count();
-            todayAttendanceRate = Math.round(((double) presentCount / totalAtt) * 100.0);
-        }
-
-        return DashboardMetricsDto.builder()
-                .totalStudents(totalStudents)
-                .totalWardens(totalWardens)
-                .totalRooms(totalRooms)
-                .occupiedRooms(occupiedRooms)
-                .availableBeds(availableBeds)
-                .pendingComplaints(pendingComplaints)
-                .pendingLeaveRequests(pendingLeaves)
-                .activeVisitors(activeVisitors)
-                .todayAttendanceRate(todayAttendanceRate)
-                .build();
+        return buildStaffDashboardMetrics();
     }
 
     // --- MAPPER HELPERS ---
@@ -1835,12 +1852,6 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         } catch (Exception e) {}
 
         String resolvedBlock = resolveHostelBlock(s.getRoomNumber(), s.getHostelBlock());
-        if (!resolvedBlock.equalsIgnoreCase(s.getHostelBlock())) {
-            s.setHostelBlock(resolvedBlock);
-            try {
-                studentRepository.save(s);
-            } catch (Exception e) {}
-        }
 
         return StudentDto.builder()
                 .id(mappedId)
@@ -1858,6 +1869,10 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     }
 
     private WardenDto mapToWardenDto(Warden w) {
+        return mapToWardenDto(w, studentRepository.findAll());
+    }
+
+    private WardenDto mapToWardenDto(Warden w, List<Student> allStudents) {
         Object mappedId = w.getId();
         try {
             if (w.getId() != null && w.getId().matches("\\d+")) {
@@ -1869,7 +1884,7 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         String status = w.getStatus() != null && !w.getStatus().isBlank() ? w.getStatus() : "ACTIVE";
 
         String cleanBlock = block.replaceAll("(?i)block\\s*", "").trim();
-        long studentCount = studentRepository.findAll().stream()
+        long studentCount = allStudents.stream()
                 .filter(s -> {
                     if (s.getHostelBlock() == null) return true;
                     String sb = s.getHostelBlock().replaceAll("(?i)block\\s*", "").trim();
@@ -1913,6 +1928,12 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     }
 
     private RoomDto mapToRoomDto(Room r) {
+        String rmNum = r.getRoomNumber() != null ? r.getRoomNumber().trim().toUpperCase() : "";
+        int occupied = r.getOccupiedBeds() != null ? r.getOccupiedBeds() : 0;
+        return mapToRoomDto(r, rmNum.isEmpty() ? Collections.emptyMap() : Map.of(rmNum, occupied));
+    }
+
+    private RoomDto mapToRoomDto(Room r, Map<String, Integer> occupancyByRoom) {
         Long numericId = null;
         try {
             if (r.getId() != null) numericId = Long.parseLong(r.getId().replaceAll("\\D+", ""));
@@ -1921,12 +1942,8 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         String rmNum = r.getRoomNumber() != null ? r.getRoomNumber().trim() : "";
         String resolvedBlock = resolveHostelBlock(rmNum, r.getHostelBlock());
 
-        long actualOccupied = studentRepository.findAll().stream()
-                .filter(s -> s.getRoomNumber() != null && s.getRoomNumber().trim().equalsIgnoreCase(rmNum) && !"INACTIVE".equalsIgnoreCase(s.getStatus()))
-                .count();
-
         int capacity = r.getCapacity() != null ? r.getCapacity() : 2;
-        int occupied = (int) actualOccupied;
+        int occupied = occupancyByRoom.getOrDefault(rmNum.toUpperCase(), r.getOccupiedBeds() != null ? r.getOccupiedBeds() : 0);
         String status = r.getStatus();
         if (status == null || !"MAINTENANCE".equalsIgnoreCase(status)) {
             if (occupied >= capacity) {
@@ -1936,15 +1953,6 @@ public class HostelManagementServiceImpl implements HostelManagementService {
             } else {
                 status = "VACANT";
             }
-        }
-
-        if (!resolvedBlock.equalsIgnoreCase(r.getHostelBlock()) || r.getOccupiedBeds() == null || r.getOccupiedBeds() != occupied || !status.equalsIgnoreCase(r.getStatus())) {
-            r.setHostelBlock(resolvedBlock);
-            r.setOccupiedBeds(occupied);
-            r.setStatus(status);
-            try {
-                roomRepository.save(r);
-            } catch (Exception e) {}
         }
 
         return RoomDto.builder()

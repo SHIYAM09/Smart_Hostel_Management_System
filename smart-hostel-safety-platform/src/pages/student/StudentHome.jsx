@@ -28,53 +28,55 @@ export default function StudentHome({ onNav }) {
     weeklyMessMenu,
     refreshDashboard,
     refreshAttendance,
-    refreshComplaints,
-    refreshLeaveRequests,
     refreshMessMenu,
   } = useHostel();
 
   useEffect(() => {
-    refreshDashboard();
-    refreshAttendance();
-    refreshComplaints();
-    refreshLeaveRequests();
-    refreshMessMenu();
+    Promise.allSettled([
+      refreshDashboard(),
+      refreshAttendance(),
+      refreshMessMenu(),
+    ]);
 
-    studentService.getProfile().then((profile) => {
-      if (profile && typeof profile === "object") {
-        try {
-          const saved = JSON.parse(localStorage.getItem("user") || "{}");
-          const merged = {
-            ...saved,
-            studentId: profile.id || saved.studentId,
-            fullName: profile.fullName || saved.fullName,
-            roomNumber: profile.roomNumber || saved.roomNumber,
-            hostelBlock: profile.hostelBlock || saved.hostelBlock,
-            rollNumber: profile.rollNumber || saved.rollNumber,
-            department: profile.department || saved.department,
-          };
-          localStorage.setItem("user", JSON.stringify(merged));
-          window.dispatchEvent(new Event("userProfileUpdated"));
-        } catch {}
-      }
-    });
-  }, [refreshDashboard, refreshAttendance, refreshComplaints, refreshLeaveRequests, refreshMessMenu]);
+    const currentSaved = (() => { try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; } })();
+    if (!currentSaved.roomNumber || !currentSaved.studentId) {
+      studentService.getProfile().then((profile) => {
+        if (profile && typeof profile === "object") {
+          try {
+            const saved = JSON.parse(localStorage.getItem("user") || "{}");
+            const merged = {
+              ...saved,
+              studentId: profile.id || saved.studentId,
+              fullName: profile.fullName || saved.fullName,
+              roomNumber: profile.roomNumber || saved.roomNumber,
+              hostelBlock: profile.hostelBlock || saved.hostelBlock,
+              rollNumber: profile.rollNumber || saved.rollNumber,
+              department: profile.department || saved.department,
+            };
+            localStorage.setItem("user", JSON.stringify(merged));
+            window.dispatchEvent(new Event("userProfileUpdated"));
+          } catch {}
+        }
+      });
+    }
+  }, [refreshDashboard, refreshAttendance, refreshMessMenu]);
 
   const { userName } = useAuth();
   const activeUser = (() => { try { return JSON.parse(localStorage.getItem("user")) || {}; } catch { return {}; } })();
   const displayUsername = getSanitizedUsername(activeUser.username || activeUser.fullName ? activeUser : userName);
+  const formattedWelcomeName = String(displayUsername || "USER").toUpperCase();
 
   const pct = attendance && attendance.length > 0
     ? Math.round((attendance.filter((r) => String(r.status).toLowerCase() === "present").length / attendance.length) * 100)
     : (dashboardMetrics?.todayAttendanceRate ?? 0);
 
-  const openComplaintsCount = complaints.length
-    ? complaints.filter((c) => String(c.status).toLowerCase() !== "resolved").length
-    : (dashboardMetrics?.pendingComplaints ?? 0);
+  const openComplaintsCount = dashboardMetrics?.pendingComplaints !== undefined
+    ? dashboardMetrics.pendingComplaints
+    : complaints.filter((c) => String(c.status).toLowerCase() !== "resolved").length;
 
-  const pendingLeaveCount = leaveRequests.length
-    ? leaveRequests.filter((l) => String(l.status).toLowerCase() === "pending").length
-    : (dashboardMetrics?.pendingLeaveRequests ?? 0);
+  const pendingLeaveCount = dashboardMetrics?.pendingLeaveRequests !== undefined
+    ? dashboardMetrics.pendingLeaveRequests
+    : leaveRequests.filter((l) => String(l.status).toLowerCase() === "pending").length;
 
   return (
     <div className="space-y-5">
@@ -82,7 +84,7 @@ export default function StudentHome({ onNav }) {
         <div className="absolute inset-0 opacity-10" style={{ backgroundImage: "radial-gradient(circle, white 1px, transparent 1px)", backgroundSize: "20px 20px" }} />
         <div className="relative">
           <div className="text-white/70 text-sm mb-1">Welcome back,</div>
-          <h2 className="text-2xl font-extrabold">{displayUsername}</h2>
+          <h2 className="text-2xl font-extrabold uppercase tracking-wide">{formattedWelcomeName}</h2>
           <div className="text-blue-200 text-sm mt-0.5">Hostel Resident</div>
           <div className="flex gap-4 mt-5">
             {[

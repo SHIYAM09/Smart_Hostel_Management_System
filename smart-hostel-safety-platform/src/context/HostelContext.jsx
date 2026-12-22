@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { studentService } from "../services/studentService";
 import { wardenService } from "../services/wardenService";
 import { adminService } from "../services/adminService";
@@ -67,7 +67,45 @@ export function HostelProvider({ children }) {
   const [toasts, setToasts] = useState([]);
   const [loading, setLoading] = useState(false);
 
+  const inflightRef = useRef({});
+  const lastFetchedRef = useRef({});
+  const studentsRef = useRef(students);
+  studentsRef.current = students;
+
+  const CACHE_TTL_MS = 15000;
+
+  const dedupFetch = useCallback((key, fn, { force = false, ttl = CACHE_TTL_MS } = {}) => {
+    const token = localStorage.getItem("token");
+    if (!token) return Promise.resolve();
+    const now = Date.now();
+    if (!force && lastFetchedRef.current[key] && now - lastFetchedRef.current[key] < ttl) {
+      return Promise.resolve();
+    }
+    if (inflightRef.current[key]) {
+      return inflightRef.current[key];
+    }
+    const promise = Promise.resolve()
+      .then(fn)
+      .then((result) => {
+        lastFetchedRef.current[key] = Date.now();
+        return result;
+      })
+      .finally(() => {
+        delete inflightRef.current[key];
+      });
+    inflightRef.current[key] = promise;
+    return promise;
+  }, []);
+
+  const invalidateCache = useCallback((...keys) => {
+    keys.forEach((k) => {
+      delete lastFetchedRef.current[k];
+    });
+  }, []);
+
   const resetSessionState = useCallback(() => {
+    inflightRef.current = {};
+    lastFetchedRef.current = {};
     setComplaints([]);
     setLeaveRequests([]);
     setVisitors([]);
@@ -115,432 +153,435 @@ export function HostelProvider({ children }) {
 
   // --- Granular Resource Fetchers (On-Demand) ---
 
-  const refreshComplaints = useCallback(async () => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    try {
-      const userRole = getUserRole();
-      const res = userRole === "student" ? await studentService.getComplaints() : await wardenService.getAllComplaints();
-      if (Array.isArray(res)) {
-        const fetched = res.map((c) => {
-          const match = userRole === "student" ? null : (students || []).find(
-            (s) =>
-              String(s.id) === String(c.studentId) ||
-              String(s.rawId) === String(c.studentId) ||
-              String(s.rollNo) === String(c.studentId) ||
-              String(s.rollNumber) === String(c.studentId) ||
-              String(s.id) === String(c.student?.id) ||
-              String(s.rawId) === String(c.student?.id)
-          );
-          const studentName =
-            c.studentName && c.studentName !== "Student"
-              ? c.studentName
-              : c.student?.fullName || c.student?.name || (match ? match.fullName || match.name : "Student");
+  const refreshComplaints = useCallback((force = false) => {
+    return dedupFetch("complaints", async () => {
+      try {
+        const userRole = getUserRole();
+        const res = userRole === "student" ? await studentService.getComplaints() : await wardenService.getAllComplaints();
+        if (Array.isArray(res)) {
+          const currentStudents = studentsRef.current || [];
+          const fetched = res.map((c) => {
+            const match = userRole === "student" ? null : currentStudents.find(
+              (s) =>
+                String(s.id) === String(c.studentId) ||
+                String(s.rawId) === String(c.studentId) ||
+                String(s.rollNo) === String(c.studentId) ||
+                String(s.rollNumber) === String(c.studentId) ||
+                String(s.id) === String(c.student?.id) ||
+                String(s.rawId) === String(c.student?.id)
+            );
+            const studentName =
+              c.studentName && c.studentName !== "Student"
+                ? c.studentName
+                : c.student?.fullName || c.student?.name || (match ? match.fullName || match.name : "Student");
 
-          const room =
-            c.roomNumber && c.roomNumber !== "Unassigned" && c.roomNumber !== "Room Unassigned" && c.roomNumber !== "—" && c.roomNumber !== ""
-              ? c.roomNumber
-              : c.room && c.room !== "Unassigned" && c.room !== "Room Unassigned" && c.room !== "—"
-              ? c.room
-              : match
-              ? match.room || match.roomNumber
-              : "Unassigned";
+            const room =
+              c.roomNumber && c.roomNumber !== "Unassigned" && c.roomNumber !== "Room Unassigned" && c.roomNumber !== "—" && c.roomNumber !== ""
+                ? c.roomNumber
+                : c.room && c.room !== "Unassigned" && c.room !== "Room Unassigned" && c.room !== "—"
+                ? c.room
+                : match
+                ? match.room || match.roomNumber
+                : "Unassigned";
 
-          return {
-            id: c.id ? String(c.id) : `C${Date.now()}`,
-            rawId: c.id,
-            studentId: c.studentId || c.student?.id,
-            studentName: studentName,
-            room: room,
-            subject: c.title || c.subject || "Issue",
-            category: c.category || "Maintenance",
-            priority: (c.priority || "medium").toLowerCase(),
-            status: (c.status || "open").toLowerCase(),
-            date: c.createdAt ? String(c.createdAt).slice(0, 19).replace("T", " ") : c.date || new Date().toISOString().slice(0, 10),
-            wardenReply: c.wardenRemarks || c.wardenReply || null,
-            description: c.description || "",
-            feedback: c.feedback || null,
-          };
-        });
-        setComplaints(fetched);
-        localStorage.setItem("hostel_complaints", JSON.stringify(fetched));
-      }
-    } catch (err) {
-      console.warn("Failed to fetch complaints:", err);
-    }
-  }, [students]);
-
-  const refreshLeaveRequests = useCallback(async () => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    try {
-      const userRole = getUserRole();
-      const res = userRole === "student" ? await studentService.getLeaveRequests() : await wardenService.getAllLeaveRequests();
-      if (Array.isArray(res)) {
-        const fetched = res.map((l) => {
-          const match = userRole === "student" ? null : (students || []).find(
-            (s) =>
-              String(s.id) === String(l.studentId) ||
-              String(s.rawId) === String(l.studentId) ||
-              (s.rollNo && String(s.rollNo).toLowerCase() === String(l.studentId).toLowerCase()) ||
-              (s.name && String(s.name).toLowerCase() === String(l.studentName).toLowerCase())
-          );
-          let name = l.studentName;
-          if (!name || name === "Student") {
-            name = match ? match.name || match.fullName : "Student";
-          }
-          let room = match ? match.room || match.roomNumber : null;
-          if (!room || room === "Unassigned") {
-            room = l.roomNumber || l.room;
-          }
-          if (!room) {
-            room = "Unassigned";
-          }
-          return {
-            id: l.id ? String(l.id) : `LR${Date.now()}`,
-            rawId: l.id,
-            studentName: name,
-            room: room,
-            fromDate: l.startDate ? String(l.startDate).slice(0, 10) : l.fromDate,
-            toDate: l.endDate ? String(l.endDate).slice(0, 10) : l.toDate,
-            reason: l.reason || "",
-            status: (l.status || "pending").toLowerCase(),
-            submittedAt: l.createdAt ? String(l.createdAt).slice(0, 10) : new Date().toISOString().slice(0, 10),
-            wardenNote: l.wardenRemarks || l.wardenNote || null,
-          };
-        });
-        setLeaveRequests(fetched);
-        localStorage.setItem("hostel_leave_requests", JSON.stringify(fetched));
-      }
-    } catch (err) {
-      console.warn("Failed to fetch leave requests:", err);
-    }
-  }, [students]);
-
-  const refreshRooms = useCallback(async () => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    try {
-      const res = await wardenService.getRooms();
-      if (Array.isArray(res)) {
-        const fetchedRooms = res.map((r) => ({
-          id: r.id,
-          number: r.roomNumber || r.number || `${r.id}`,
-          block: r.block || "Block D",
-          floor: r.floor || 1,
-          capacity: r.capacity || 2,
-          occupied: r.occupiedBeds || r.occupied || 0,
-          status: r.occupiedBeds >= r.capacity ? "occupied" : r.occupiedBeds > 0 ? "partial" : "vacant",
-          condition: r.condition || "good",
-        }));
-        setRooms(fetchedRooms);
-        localStorage.setItem("hostel_rooms", JSON.stringify(fetchedRooms));
-      }
-    } catch (err) {
-      console.warn("Failed to fetch rooms:", err);
-    }
-  }, []);
-
-  const refreshStudents = useCallback(async () => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    try {
-      const res = await wardenService.getAllStudents();
-      if (Array.isArray(res)) {
-        const fetched = res.map((s) => ({
-          id: s.id,
-          rawId: s.id,
-          name: s.fullName || s.name || "Student",
-          fullName: s.fullName || s.name || "Student",
-          rollNo: s.rollNumber || s.rollNo || `22CS${s.id}`,
-          rollNumber: s.rollNumber || s.rollNo || `22CS${s.id}`,
-          room: s.roomNumber || s.room || "Unassigned",
-          roomNumber: s.roomNumber || s.room || "Unassigned",
-          block: s.hostelBlock || s.block || "Block D",
-          department: s.department || "CSE",
-          course: s.department || s.course || "CSE",
-          year: s.yearOfStudy ? `${s.yearOfStudy}` : s.year || "1",
-          yearOfStudy: s.yearOfStudy || 1,
-          phone: s.phone || "",
-          email: s.email || "",
-          status: s.status?.toLowerCase() || "active",
-          absenceStreak: s.absenceStreak || 0,
-        }));
-        setStudents(fetched);
-        localStorage.setItem("hostel_students", JSON.stringify(fetched));
-      }
-    } catch (err) {
-      console.warn("Failed to fetch students:", err);
-    }
-  }, []);
-
-  const refreshWardens = useCallback(async () => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    try {
-      const res = await adminService.getAllWardens();
-      if (Array.isArray(res)) {
-        const fetched = res.map((w) => {
-          const blockName = w.hostelBlock || w.block || "Block D";
-          return {
-            id: w.id,
-            rawId: w.id,
-            name: w.fullName || w.name || w.username || "Warden",
-            fullName: w.fullName || w.name || w.username || "Warden",
-            email: w.email || "",
-            phone: w.phone || "",
-            block: blockName,
-            hostelBlock: blockName,
-            status: (w.status || "active").toLowerCase(),
-            studentsManaged: w.studentsManaged || 0,
-            joined: w.joinedDate || w.joined || "2024-01-15",
-          };
-        });
-        setWardens(fetched);
-        localStorage.setItem("hostel_wardens", JSON.stringify(fetched));
-      }
-    } catch (err) {
-      console.warn("Failed to fetch wardens:", err);
-    }
-  }, []);
-
-  const refreshVisitors = useCallback(async () => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    try {
-      const userRole = getUserRole();
-      const res = userRole === "student" ? await studentService.getVisitors() : await wardenService.getVisitorLogs();
-      if (Array.isArray(res)) {
-        const fetched = res.map((v) => {
-          const match = userRole === "student" ? null : (students || []).find(
-            (s) =>
-              String(s.id) === String(v.studentId) ||
-              String(s.rawId) === String(v.studentId) ||
-              (s.rollNo && String(s.rollNo).toLowerCase() === String(v.studentId).toLowerCase()) ||
-              (s.name && String(s.name).toLowerCase() === String(v.studentName).toLowerCase())
-          );
-          let studentName = v.studentName;
-          if (!studentName || studentName === "Student") {
-            studentName = match ? match.name || match.fullName : "Student";
-          }
-          let room = match ? match.room || match.roomNumber : null;
-          if (!room || room === "Unassigned") {
-            room = v.roomNumber || v.room;
-          }
-          if (!room) {
-            room = "Unassigned";
-          }
-          return {
-            id: v.id ? String(v.id) : `V${Date.now()}`,
-            rawId: v.id || v.visitorId,
-            visitorName: v.visitorName || "Visitor",
-            studentName: studentName,
-            room: room,
-            relation: v.relation || v.relationship || "Parent",
-            phone: v.phone || "",
-            purpose: v.purpose || "",
-            status: (v.status || "pending").toLowerCase().replace(/_/g, "-"),
-            checkIn: v.checkInTime || v.checkIn || "—",
-            checkOut: v.checkOutTime || v.checkOut || "—",
-            date: v.logDate || v.date || new Date().toISOString().slice(0, 10),
-            riskLevel: v.riskLevel?.toLowerCase() || "low",
-            idVerified: v.idVerified ?? false,
-          };
-        });
-        setVisitors(fetched);
-        localStorage.setItem("hostel_visitors", JSON.stringify(fetched));
-      }
-    } catch (err) {
-      console.warn("Failed to fetch visitors:", err);
-    }
-  }, [students]);
-
-  const refreshAttendance = useCallback(async () => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    try {
-      const userRole = getUserRole();
-      const res = userRole === "student" ? await studentService.getAttendance() : await wardenService.getAttendanceByDate(getIndianDateStr());
-      if (Array.isArray(res)) {
-        const uniqueMap = new Map();
-        res.forEach((a) => {
-          const dateStr = a.attendanceDate ? String(a.attendanceDate).slice(0, 10) : a.date || getIndianDateStr();
-          uniqueMap.set(dateStr, {
-            ...a,
-            id: a.id ? String(a.id) : `ATT_${dateStr}_${a.studentId || a.rollNo || "1"}`,
-            date: dateStr,
-            status: String(a.status || "PRESENT").toLowerCase(),
-            time: a.remarks || a.time || "Logged",
-            studentId: a.studentId || a.id,
-            studentName: a.studentName || a.name || "Student",
-            rollNo: a.rollNumber || a.rollNo || "",
-            room: a.roomNumber || a.room || "",
+            return {
+              id: c.id ? String(c.id) : `C${Date.now()}`,
+              rawId: c.id,
+              studentId: c.studentId || c.student?.id,
+              studentName: studentName,
+              room: room,
+              subject: c.title || c.subject || "Issue",
+              category: c.category || "Maintenance",
+              priority: (c.priority || "medium").toLowerCase(),
+              status: (c.status || "open").toLowerCase(),
+              date: c.createdAt ? String(c.createdAt).slice(0, 19).replace("T", " ") : c.date || new Date().toISOString().slice(0, 10),
+              wardenReply: c.wardenRemarks || c.wardenReply || null,
+              description: c.description || "",
+              feedback: c.feedback || null,
+            };
           });
-        });
-        const mapped = Array.from(uniqueMap.values());
-        setAttendance(mapped);
-        localStorage.setItem("hostel_attendance", JSON.stringify(mapped));
+          setComplaints(fetched);
+          localStorage.setItem("hostel_complaints", JSON.stringify(fetched));
+        }
+      } catch (err) {
+        console.warn("Failed to fetch complaints:", err);
       }
-    } catch (err) {
-      console.warn("Failed to fetch attendance:", err);
-    }
-  }, []);
+    }, { force });
+  }, [dedupFetch]);
 
-  const refreshMessMenu = useCallback(async () => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    try {
-      const menuData = await wardenService.getWeeklyMessMenu();
-      if (Array.isArray(menuData)) {
-        setWeeklyMessMenu(menuData);
-        localStorage.setItem("hostel_weekly_mess_menu", JSON.stringify(menuData));
+  const refreshLeaveRequests = useCallback((force = false) => {
+    return dedupFetch("leaves", async () => {
+      try {
+        const userRole = getUserRole();
+        const res = userRole === "student" ? await studentService.getLeaveRequests() : await wardenService.getAllLeaveRequests();
+        if (Array.isArray(res)) {
+          const currentStudents = studentsRef.current || [];
+          const fetched = res.map((l) => {
+            const match = userRole === "student" ? null : currentStudents.find(
+              (s) =>
+                String(s.id) === String(l.studentId) ||
+                String(s.rawId) === String(l.studentId) ||
+                (s.rollNo && String(s.rollNo).toLowerCase() === String(l.studentId).toLowerCase()) ||
+                (s.name && String(s.name).toLowerCase() === String(l.studentName).toLowerCase())
+            );
+            let name = l.studentName;
+            if (!name || name === "Student") {
+              name = match ? match.name || match.fullName : "Student";
+            }
+            let room = match ? match.room || match.roomNumber : null;
+            if (!room || room === "Unassigned") {
+              room = l.roomNumber || l.room;
+            }
+            if (!room) {
+              room = "Unassigned";
+            }
+            return {
+              id: l.id ? String(l.id) : `LR${Date.now()}`,
+              rawId: l.id,
+              studentName: name,
+              room: room,
+              fromDate: l.startDate ? String(l.startDate).slice(0, 10) : l.fromDate,
+              toDate: l.endDate ? String(l.endDate).slice(0, 10) : l.toDate,
+              reason: l.reason || "",
+              status: (l.status || "pending").toLowerCase(),
+              submittedAt: l.createdAt ? String(l.createdAt).slice(0, 10) : new Date().toISOString().slice(0, 10),
+              wardenNote: l.wardenRemarks || l.wardenNote || null,
+            };
+          });
+          setLeaveRequests(fetched);
+          localStorage.setItem("hostel_leave_requests", JSON.stringify(fetched));
+        }
+      } catch (err) {
+        console.warn("Failed to fetch leave requests:", err);
       }
-    } catch (err) {
-      console.warn("Failed to fetch weekly mess menu:", err);
-    }
-  }, []);
+    }, { force });
+  }, [dedupFetch]);
 
-  const refreshMess = useCallback(async () => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    try {
-      const userRole = getUserRole();
-      const [wastageRes, feedbackRes] = await Promise.allSettled([
-        wardenService.getFoodWastage(),
-        userRole === "student" ? studentService.getMessFeedback() : wardenService.getMessFeedback(),
-      ]);
-
-      if (wastageRes.status === "fulfilled" && Array.isArray(wastageRes.value)) {
-        const mapped = wastageRes.value.map((m) => ({
-          ...m,
-          id: m.id ? String(m.id) : `W${Date.now()}`,
-          date: m.logDate || m.date || new Date().toISOString().slice(0, 10),
-          breakfastWastage: Number(m.breakfastWastage) || 0,
-          lunchWastage: Number(m.lunchWastage) || 0,
-          dinnerWastage: Number(m.dinnerWastage) || 0,
-          wastageKg: Number(m.wastageKg) || 0,
-          overallRating: Number(m.overallRating) || 4.5,
-          remarks: m.remarks || "",
-        }));
-        setMessData(mapped);
-        localStorage.setItem("hostel_mess_data", JSON.stringify(mapped));
+  const refreshRooms = useCallback((force = false) => {
+    return dedupFetch("rooms", async () => {
+      try {
+        const res = await wardenService.getRooms();
+        if (Array.isArray(res)) {
+          const fetchedRooms = res.map((r) => ({
+            id: r.id,
+            number: r.roomNumber || r.number || `${r.id}`,
+            block: r.block || "Block D",
+            floor: r.floor || 1,
+            capacity: r.capacity || 2,
+            occupied: r.occupiedBeds || r.occupied || 0,
+            status: r.occupiedBeds >= r.capacity ? "occupied" : r.occupiedBeds > 0 ? "partial" : "vacant",
+            condition: r.condition || "good",
+          }));
+          setRooms(fetchedRooms);
+          localStorage.setItem("hostel_rooms", JSON.stringify(fetchedRooms));
+        }
+      } catch (err) {
+        console.warn("Failed to fetch rooms:", err);
       }
+    }, { force });
+  }, [dedupFetch]);
 
-      if (feedbackRes.status === "fulfilled" && Array.isArray(feedbackRes.value)) {
-        const mapped = feedbackRes.value.map((f) => ({
-          ...f,
-          mealType: f.mealType || f.meal || "BREAKFAST",
-          meal: f.mealType || f.meal || "breakfast",
-          rating: Number(f.rating) || 5,
-          comment: f.comments || f.comment || f.remarks || "",
-          remarks: f.comments || f.comment || f.remarks || "",
-          date: f.date ? String(f.date).slice(0, 10) : "",
-          createdAt: f.createdAt || new Date().toISOString(),
-        }));
-        setMessFeedback(mapped);
-        localStorage.setItem("hostel_mess_feedback", JSON.stringify(mapped));
+  const refreshStudents = useCallback((force = false) => {
+    return dedupFetch("students", async () => {
+      try {
+        const res = await wardenService.getAllStudents();
+        if (Array.isArray(res)) {
+          const fetched = res.map((s) => ({
+            id: s.id,
+            rawId: s.id,
+            name: s.fullName || s.name || "Student",
+            fullName: s.fullName || s.name || "Student",
+            rollNo: s.rollNumber || s.rollNo || `22CS${s.id}`,
+            rollNumber: s.rollNumber || s.rollNo || `22CS${s.id}`,
+            room: s.roomNumber || s.room || "Unassigned",
+            roomNumber: s.roomNumber || s.room || "Unassigned",
+            block: s.hostelBlock || s.block || "Block D",
+            department: s.department || "CSE",
+            course: s.department || s.course || "CSE",
+            year: s.yearOfStudy ? `${s.yearOfStudy}` : s.year || "1",
+            yearOfStudy: s.yearOfStudy || 1,
+            phone: s.phone || "",
+            email: s.email || "",
+            status: s.status?.toLowerCase() || "active",
+            absenceStreak: s.absenceStreak || 0,
+          }));
+          setStudents(fetched);
+          localStorage.setItem("hostel_students", JSON.stringify(fetched));
+        }
+      } catch (err) {
+        console.warn("Failed to fetch students:", err);
       }
-    } catch (err) {
-      console.warn("Failed to fetch mess data:", err);
-    }
-  }, []);
+    }, { force });
+  }, [dedupFetch]);
 
-  const refreshNotifications = useCallback(async () => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    try {
-      const res = await wardenService.getAllNotifications();
-      if (Array.isArray(res)) {
-        const mapped = res.map((n) => ({
-          ...n,
-          id: n.id ? String(n.id) : `N${Date.now()}`,
-          title: n.title || "Notification",
-          message: n.message || "",
-          type: n.type || "info",
-          forRole: n.forRole || "all",
-          read: Boolean(n.read),
-          time: n.createdAt ? new Date(n.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Just now",
-        }));
-        setNotifications(mapped);
-        localStorage.setItem("hostel_notifications", JSON.stringify(mapped));
+  const refreshWardens = useCallback((force = false) => {
+    return dedupFetch("wardens", async () => {
+      try {
+        const res = await adminService.getAllWardens();
+        if (Array.isArray(res)) {
+          const fetched = res.map((w) => {
+            const blockName = w.hostelBlock || w.block || "Block D";
+            return {
+              id: w.id,
+              rawId: w.id,
+              name: w.fullName || w.name || w.username || "Warden",
+              fullName: w.fullName || w.name || w.username || "Warden",
+              email: w.email || "",
+              phone: w.phone || "",
+              block: blockName,
+              hostelBlock: blockName,
+              status: (w.status || "active").toLowerCase(),
+              studentsManaged: w.studentsManaged || 0,
+              joined: w.joinedDate || w.joined || "2024-01-15",
+            };
+          });
+          setWardens(fetched);
+          localStorage.setItem("hostel_wardens", JSON.stringify(fetched));
+        }
+      } catch (err) {
+        console.warn("Failed to fetch wardens:", err);
       }
-    } catch (err) {
-      console.warn("Failed to fetch notifications:", err);
-    }
-  }, []);
+    }, { force });
+  }, [dedupFetch]);
 
-  const refreshDashboard = useCallback(async () => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    try {
-      const userRole = getUserRole();
-      const res =
-        userRole === "admin"
-          ? await adminService.getDashboard()
-          : userRole === "warden"
-          ? await wardenService.getDashboard()
-          : await studentService.getDashboard();
-      if (res) {
-        setDashboardMetrics(res);
+  const refreshVisitors = useCallback((force = false) => {
+    return dedupFetch("visitors", async () => {
+      try {
+        const userRole = getUserRole();
+        const res = userRole === "student" ? await studentService.getVisitors() : await wardenService.getVisitorLogs();
+        if (Array.isArray(res)) {
+          const currentStudents = studentsRef.current || [];
+          const fetched = res.map((v) => {
+            const match = userRole === "student" ? null : currentStudents.find(
+              (s) =>
+                String(s.id) === String(v.studentId) ||
+                String(s.rawId) === String(v.studentId) ||
+                (s.rollNo && String(s.rollNo).toLowerCase() === String(v.studentId).toLowerCase()) ||
+                (s.name && String(s.name).toLowerCase() === String(v.studentName).toLowerCase())
+            );
+            let studentName = v.studentName;
+            if (!studentName || studentName === "Student") {
+              studentName = match ? match.name || match.fullName : "Student";
+            }
+            let room = match ? match.room || match.roomNumber : null;
+            if (!room || room === "Unassigned") {
+              room = v.roomNumber || v.room;
+            }
+            if (!room) {
+              room = "Unassigned";
+            }
+            return {
+              id: v.id ? String(v.id) : `V${Date.now()}`,
+              rawId: v.id || v.visitorId,
+              visitorName: v.visitorName || "Visitor",
+              studentName: studentName,
+              room: room,
+              relation: v.relation || v.relationship || "Parent",
+              phone: v.phone || "",
+              purpose: v.purpose || "",
+              status: (v.status || "pending").toLowerCase().replace(/_/g, "-"),
+              checkIn: v.checkInTime || v.checkIn || "—",
+              checkOut: v.checkOutTime || v.checkOut || "—",
+              date: v.logDate || v.date || new Date().toISOString().slice(0, 10),
+              riskLevel: v.riskLevel?.toLowerCase() || "low",
+              idVerified: v.idVerified ?? false,
+            };
+          });
+          setVisitors(fetched);
+          localStorage.setItem("hostel_visitors", JSON.stringify(fetched));
+        }
+      } catch (err) {
+        console.warn("Failed to fetch visitors:", err);
       }
-    } catch (err) {
-      console.warn("Failed to fetch dashboard metrics:", err);
-    }
-  }, []);
+    }, { force });
+  }, [dedupFetch]);
 
-  const refreshResources = useCallback(async () => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    try {
-      const res = await wardenService.getResources();
-      if (Array.isArray(res)) {
-        setResources(res);
-        localStorage.setItem("hostel_resources", JSON.stringify(res));
+  const refreshAttendance = useCallback((force = false) => {
+    return dedupFetch("attendance", async () => {
+      try {
+        const userRole = getUserRole();
+        const res = userRole === "student" ? await studentService.getAttendance() : await wardenService.getAttendanceByDate(getIndianDateStr());
+        if (Array.isArray(res)) {
+          const uniqueMap = new Map();
+          res.forEach((a) => {
+            const dateStr = a.attendanceDate ? String(a.attendanceDate).slice(0, 10) : a.date || getIndianDateStr();
+            uniqueMap.set(dateStr, {
+              ...a,
+              id: a.id ? String(a.id) : `ATT_${dateStr}_${a.studentId || a.rollNo || "1"}`,
+              date: dateStr,
+              status: String(a.status || "PRESENT").toLowerCase(),
+              time: a.remarks || a.time || "Logged",
+              studentId: a.studentId || a.id,
+              studentName: a.studentName || a.name || "Student",
+              rollNo: a.rollNumber || a.rollNo || "",
+              room: a.roomNumber || a.room || "",
+            });
+          });
+          const mapped = Array.from(uniqueMap.values());
+          setAttendance(mapped);
+          localStorage.setItem("hostel_attendance", JSON.stringify(mapped));
+        }
+      } catch (err) {
+        console.warn("Failed to fetch attendance:", err);
       }
-    } catch (err) {
-      console.warn("Failed to fetch resources:", err);
-    }
-  }, []);
+    }, { force });
+  }, [dedupFetch]);
 
-  const refreshUtilities = useCallback(async () => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    try {
-      const res = await wardenService.getUtilities();
-      if (Array.isArray(res)) {
-        const mapped = res.map((u) => ({
-          ...u,
-          id: u.id ? String(u.id) : `UT${Date.now()}`,
-          date: u.readingDate || u.date || new Date().toISOString().slice(0, 10),
-          electricity: Number(u.electricityUsage ?? u.electricity ?? 0),
-          water: Number(u.waterUsage ?? u.water ?? 0),
-          internet: Number(u.internetUsage ?? u.internet ?? 0),
-          generator: Number(u.generatorUsage ?? u.generator ?? 0),
-          maintenanceCost: Number(u.maintenanceCost ?? 0),
-          hostelBlock: u.hostelBlock || "Block D",
-          remarks: u.remarks || "",
-        }));
-        setUtilityData(mapped);
-        localStorage.setItem("hostel_utility_data", JSON.stringify(mapped));
+  const refreshMessMenu = useCallback((force = false) => {
+    return dedupFetch("messMenu", async () => {
+      try {
+        const menuData = await wardenService.getWeeklyMessMenu();
+        if (Array.isArray(menuData)) {
+          setWeeklyMessMenu(menuData);
+          localStorage.setItem("hostel_weekly_mess_menu", JSON.stringify(menuData));
+        }
+      } catch (err) {
+        console.warn("Failed to fetch weekly mess menu:", err);
       }
-    } catch (err) {
-      console.warn("Failed to fetch utilities:", err);
-    }
-  }, []);
+    }, { force, ttl: 60000 });
+  }, [dedupFetch]);
 
-  const refreshHostelBlocks = useCallback(async () => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    try {
-      const res = await adminService.getHostelBlocks();
-      if (Array.isArray(res)) {
-        setHostelBlocks(res);
-        localStorage.setItem("hostel_blocks", JSON.stringify(res));
+  const refreshMess = useCallback((force = false) => {
+    return dedupFetch("mess", async () => {
+      try {
+        const userRole = getUserRole();
+        const [wastageRes, feedbackRes] = await Promise.allSettled([
+          wardenService.getFoodWastage(),
+          userRole === "student" ? studentService.getMessFeedback() : wardenService.getMessFeedback(),
+        ]);
+
+        if (wastageRes.status === "fulfilled" && Array.isArray(wastageRes.value)) {
+          const mapped = wastageRes.value.map((m) => ({
+            ...m,
+            id: m.id ? String(m.id) : `W${Date.now()}`,
+            date: m.logDate || m.date || new Date().toISOString().slice(0, 10),
+            breakfastWastage: Number(m.breakfastWastage) || 0,
+            lunchWastage: Number(m.lunchWastage) || 0,
+            dinnerWastage: Number(m.dinnerWastage) || 0,
+            wastageKg: Number(m.wastageKg) || 0,
+            overallRating: Number(m.overallRating) || 4.5,
+            remarks: m.remarks || "",
+          }));
+          setMessData(mapped);
+          localStorage.setItem("hostel_mess_data", JSON.stringify(mapped));
+        }
+
+        if (feedbackRes.status === "fulfilled" && Array.isArray(feedbackRes.value)) {
+          const mapped = feedbackRes.value.map((f) => ({
+            ...f,
+            mealType: f.mealType || f.meal || "BREAKFAST",
+            meal: f.mealType || f.meal || "breakfast",
+            rating: Number(f.rating) || 5,
+            comment: f.comments || f.comment || f.remarks || "",
+            remarks: f.comments || f.comment || f.remarks || "",
+            date: f.date ? String(f.date).slice(0, 10) : "",
+            createdAt: f.createdAt || new Date().toISOString(),
+          }));
+          setMessFeedback(mapped);
+          localStorage.setItem("hostel_mess_feedback", JSON.stringify(mapped));
+        }
+      } catch (err) {
+        console.warn("Failed to fetch mess data:", err);
       }
-    } catch (err) {
-      console.warn("Failed to fetch hostel blocks:", err);
-    }
-  }, []);
+    }, { force });
+  }, [dedupFetch]);
+
+  const refreshNotifications = useCallback((force = false) => {
+    return dedupFetch("notifications", async () => {
+      try {
+        const res = await wardenService.getAllNotifications();
+        if (Array.isArray(res)) {
+          const mapped = res.map((n) => ({
+            ...n,
+            id: n.id ? String(n.id) : `N${Date.now()}`,
+            title: n.title || "Notification",
+            message: n.message || "",
+            type: n.type || "info",
+            forRole: n.forRole || "all",
+            read: Boolean(n.read),
+            time: n.createdAt ? new Date(n.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Just now",
+          }));
+          setNotifications(mapped);
+          localStorage.setItem("hostel_notifications", JSON.stringify(mapped));
+        }
+      } catch (err) {
+        console.warn("Failed to fetch notifications:", err);
+      }
+    }, { force });
+  }, [dedupFetch]);
+
+  const refreshDashboard = useCallback((force = false) => {
+    return dedupFetch("dashboard", async () => {
+      try {
+        const userRole = getUserRole();
+        const res =
+          userRole === "admin"
+            ? await adminService.getDashboard()
+            : userRole === "warden"
+            ? await wardenService.getDashboard()
+            : await studentService.getDashboard();
+        if (res) {
+          setDashboardMetrics(res);
+        }
+      } catch (err) {
+        console.warn("Failed to fetch dashboard metrics:", err);
+      }
+    }, { force });
+  }, [dedupFetch]);
+
+  const refreshResources = useCallback((force = false) => {
+    return dedupFetch("resources", async () => {
+      try {
+        const res = await wardenService.getResources();
+        if (Array.isArray(res)) {
+          setResources(res);
+          localStorage.setItem("hostel_resources", JSON.stringify(res));
+        }
+      } catch (err) {
+        console.warn("Failed to fetch resources:", err);
+      }
+    }, { force });
+  }, [dedupFetch]);
+
+  const refreshUtilities = useCallback((force = false) => {
+    return dedupFetch("utilities", async () => {
+      try {
+        const res = await wardenService.getUtilities();
+        if (Array.isArray(res)) {
+          const mapped = res.map((u) => ({
+            ...u,
+            id: u.id ? String(u.id) : `UT${Date.now()}`,
+            date: u.readingDate || u.date || new Date().toISOString().slice(0, 10),
+            electricity: Number(u.electricityUsage ?? u.electricity ?? 0),
+            water: Number(u.waterUsage ?? u.water ?? 0),
+            internet: Number(u.internetUsage ?? u.internet ?? 0),
+            generator: Number(u.generatorUsage ?? u.generator ?? 0),
+            maintenanceCost: Number(u.maintenanceCost ?? 0),
+            hostelBlock: u.hostelBlock || "Block D",
+            remarks: u.remarks || "",
+          }));
+          setUtilityData(mapped);
+          localStorage.setItem("hostel_utility_data", JSON.stringify(mapped));
+        }
+      } catch (err) {
+        console.warn("Failed to fetch utilities:", err);
+      }
+    }, { force });
+  }, [dedupFetch]);
+
+  const refreshHostelBlocks = useCallback((force = false) => {
+    return dedupFetch("hostelBlocks", async () => {
+      try {
+        const res = await adminService.getHostelBlocks();
+        if (Array.isArray(res)) {
+          setHostelBlocks(res);
+          localStorage.setItem("hostel_blocks", JSON.stringify(res));
+        }
+      } catch (err) {
+        console.warn("Failed to fetch hostel blocks:", err);
+      }
+    }, { force });
+  }, [dedupFetch]);
 
   const refreshAISafetyData = useCallback(async () => {
     const savedUserStr = localStorage.getItem("user");
@@ -720,6 +761,7 @@ export function HostelProvider({ children }) {
         });
       }
       showToast("Complaint submitted successfully.");
+      invalidateCache("complaints", "dashboard");
       addNotification({
         title: "New Complaint Raised",
         message: `${complaint.studentName || "Student"} filed a ${complaint.category || "Maintenance"} complaint: "${complaint.subject || complaint.title}"`,
@@ -729,7 +771,7 @@ export function HostelProvider({ children }) {
     } catch (err) {
       showToast(err?.response?.data?.message || err?.message || "Failed to save complaint to database.", "error");
     }
-  }, [addNotification, showToast]);
+  }, [addNotification, invalidateCache, showToast]);
 
   const updateComplaint = useCallback(async (id, updates) => {
     try {
@@ -747,6 +789,7 @@ export function HostelProvider({ children }) {
         return next;
       });
       showToast("Complaint status updated.");
+      invalidateCache("complaints", "dashboard");
       if (updates.status) {
         addNotification({
           title: "Complaint Status Updated",
@@ -758,7 +801,7 @@ export function HostelProvider({ children }) {
     } catch (err) {
       showToast(err?.response?.data?.message || err?.message || "Failed to update complaint status in database.", "error");
     }
-  }, [addNotification, showToast]);
+  }, [addNotification, invalidateCache, showToast]);
 
   const submitComplaintFeedback = useCallback(async (complaintId, rating, comment) => {
     try {
@@ -804,6 +847,7 @@ export function HostelProvider({ children }) {
         });
       }
       showToast("Leave request submitted successfully.");
+      invalidateCache("leaves", "dashboard");
       addNotification({
         title: "New Leave Application",
         message: `${req.studentName || "Student"} requested leave from ${req.fromDate} to ${req.toDate}`,
@@ -813,7 +857,7 @@ export function HostelProvider({ children }) {
     } catch (err) {
       showToast(err?.response?.data?.message || err?.message || "Failed to save leave request to database.", "error");
     }
-  }, [addNotification, showToast]);
+  }, [addNotification, invalidateCache, showToast]);
 
   const updateLeaveRequest = useCallback(async (id, status, wardenNote = "") => {
     try {
@@ -828,6 +872,7 @@ export function HostelProvider({ children }) {
         return next;
       });
       showToast(`Leave request ${status}.`);
+      invalidateCache("leaves", "dashboard");
       addNotification({
         title: `Leave Request ${status.charAt(0).toUpperCase() + status.slice(1)}`,
         message: `Your leave request #${id} has been ${status}${wardenNote ? `: "${wardenNote}"` : "."}`,
@@ -837,7 +882,7 @@ export function HostelProvider({ children }) {
     } catch (err) {
       showToast(err?.response?.data?.message || err?.message || "Failed to update leave request status in database.", "error");
     }
-  }, [addNotification, showToast]);
+  }, [addNotification, invalidateCache, showToast]);
 
   const updateAttendance = useCallback(async (updater) => {
     let nextAttendance = [];
@@ -879,10 +924,11 @@ export function HostelProvider({ children }) {
         );
       }
       showToast("Attendance submitted successfully.");
+      invalidateCache("attendance", "dashboard");
     } catch (err) {
       showToast(err?.response?.data?.message || err?.message || "Failed to persist attendance to database.", "error");
     }
-  }, [showToast]);
+  }, [invalidateCache, showToast]);
 
   const updateVisitorStatus = useCallback(async (id, newStatus) => {
     const targetV = visitors.find((v) => String(v.id) === String(id) || String(v.rawId) === String(id));
@@ -983,7 +1029,7 @@ export function HostelProvider({ children }) {
     setVisitors((prev) => {
       return typeof updater === "function" ? updater(prev) : updater;
     });
-    await refreshVisitors();
+    await refreshVisitors(true);
   }, [refreshVisitors]);
 
   const addVisitor = useCallback(async (visitor) => {
@@ -1013,11 +1059,12 @@ export function HostelProvider({ children }) {
         return next;
       });
 
+      invalidateCache("visitors", "dashboard");
       showToast("Visitor request submitted successfully.");
     } catch (err) {
       showToast(err?.response?.data?.message || err?.message || "Failed to register visitor in database.", "error");
     }
-  }, [showToast]);
+  }, [invalidateCache, showToast]);
 
   const addRoom = useCallback(async (newRoom) => {
     try {
@@ -1331,11 +1378,12 @@ export function HostelProvider({ children }) {
         localStorage.setItem("hostel_weekly_mess_menu", JSON.stringify(updatedList));
         return updatedList;
       });
+      invalidateCache("messMenu");
       showToast(`Mess menu for ${dayOfWeek} saved & synced across application.`);
     } catch (err) {
       showToast(err?.response?.data?.message || err?.message || "Failed to update mess menu in database.", "error");
     }
-  }, [showToast]);
+  }, [invalidateCache, showToast]);
 
   const submitMessRating = useCallback(async (mealTypeOrData, rating, comment = "") => {
     try {
@@ -1394,11 +1442,12 @@ export function HostelProvider({ children }) {
         return nextList;
       });
 
+      invalidateCache("mess");
       showToast("Submitted today's mess feedback successfully!");
     } catch (err) {
       showToast(err?.response?.data?.message || err?.message || "Failed to submit mess rating to database.", "error");
     }
-  }, [showToast]);
+  }, [invalidateCache, showToast]);
 
   const addHostelBlock = useCallback(async (blockData) => {
     try {
