@@ -17,13 +17,14 @@ public class User {
     @Id
     private String id;
 
-    @Indexed
+    @Indexed(unique = true)
     private String username;
-    @Indexed
+    @Indexed(unique = true)
     private String email;
     private String password;
     private String fullName;
     private String phone;
+    private String createdBy;
     private boolean active;
     private Set<Role> roles;
 }

@@ -68,7 +68,7 @@ public class StudentController {
     public ResponseEntity<ApiResponse<StudentDto>> getStudentById(@PathVariable("id") String id, Authentication authentication) {
         if (authentication != null && isStudentOnly(authentication)) {
             hostelService.assertStudentOwnsIdentifier(authentication.getName(), id);
-            return ResponseEntity.ok(ApiResponse.success("Student details retrieved", hostelService.getStudentByUsername(authentication.getName())));
+            return ResponseEntity.ok(ApiResponse.success("Student details retrieved", hostelService.getMyStudentProfile(authentication.getName())));
         }
         return ResponseEntity.ok(ApiResponse.success("Student details retrieved", hostelService.getStudentById(id)));
     }
@@ -82,7 +82,7 @@ public class StudentController {
     @PreAuthorize("hasRole('STUDENT')")
     @Operation(summary = "Get Current Student Profile", description = "Retrieves profile details for the currently logged-in student.")
     public ResponseEntity<ApiResponse<StudentDto>> getMyProfile(Authentication authentication) {
-        return ResponseEntity.ok(ApiResponse.success("Profile retrieved", hostelService.getStudentByUsername(authentication.getName())));
+        return ResponseEntity.ok(ApiResponse.success("Profile retrieved", hostelService.getMyStudentProfile(authentication.getName())));
     }
 
     @GetMapping

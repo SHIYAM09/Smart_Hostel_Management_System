@@ -11,7 +11,11 @@ import com.hostel.authz.service.AuthorizationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -23,6 +27,8 @@ import java.util.concurrent.ConcurrentHashMap;
 @RequestMapping({"/api/v1/authz", "/api/v1/auth"})
 @Tag(name = "Authorization Controller", description = "Validate JWT Tokens, Login & OTP Password Reset")
 public class AuthorizationController {
+
+    private static final Logger log = LoggerFactory.getLogger(AuthorizationController.class);
 
     private final AuthorizationService authorizationService;
     private final JwtUtil jwtUtil;
@@ -49,20 +55,24 @@ public class AuthorizationController {
     @Operation(summary = "Student Registration", description = "Registers a new student user and returns access token.")
     public ResponseEntity<ApiResponse<Map<String, Object>>> register(@RequestBody Map<String, Object> request) {
         String username = String.valueOf(request.getOrDefault("username", "")).trim();
-        String email = String.valueOf(request.getOrDefault("email", "")).trim();
+        String email = String.valueOf(request.getOrDefault("email", "")).trim().toLowerCase(Locale.ROOT);
         String password = String.valueOf(request.getOrDefault("password", ""));
         String phone = String.valueOf(request.getOrDefault("phone", "")).trim();
         String department = String.valueOf(request.getOrDefault("department", "General")).trim();
+        String rollNumber = request.get("rollNumber") != null ? String.valueOf(request.get("rollNumber")).trim() : "";
         int yearOfStudy = 1;
         try {
             if (request.get("yearOfStudy") != null) {
-                yearOfStudy = Integer.parseInt(String.valueOf(request.get("yearOfStudy")));
+                yearOfStudy = Integer.parseInt(String.valueOf(request.get("yearOfStudy")).replaceAll("\\D+", ""));
+                if (yearOfStudy <= 0) yearOfStudy = 1;
             }
         } catch (Exception e) {
             yearOfStudy = 1;
         }
 
-        String fullName = username;
+        String fullName = request.get("fullName") != null && !String.valueOf(request.get("fullName")).isBlank()
+                ? String.valueOf(request.get("fullName")).trim()
+                : username;
 
         if (username.isEmpty()) {
             return ResponseEntity.badRequest().body(ApiResponse.error("Username is required"));
@@ -80,20 +90,29 @@ public class AuthorizationController {
             return ResponseEntity.badRequest().body(ApiResponse.error("Password must be at least 6 characters"));
         }
 
-        if (userRepository != null) {
-            try {
-                if (userRepository.findByEmail(email).isPresent()) {
-                    return ResponseEntity.badRequest().body(ApiResponse.error("Email is already registered."));
-                }
-                if (userRepository.findByUsername(username).isPresent()) {
-                    return ResponseEntity.badRequest().body(ApiResponse.error("Username already exists."));
-                }
-            } catch (Exception e) {
-                // Ignore transient lookup exceptions
+        Optional<User> existingByEmail = userRepository != null ? userRepository.findByEmailIgnoreCase(email) : Optional.empty();
+        Optional<Student> existingStudentByEmail = studentRepository != null ? studentRepository.findByEmailIgnoreCase(email) : Optional.empty();
+
+        if (existingByEmail.isPresent() || existingStudentByEmail.isPresent()) {
+            boolean createdByWarden = existingByEmail.map(u -> "WARDEN".equalsIgnoreCase(u.getCreatedBy())).orElse(false)
+                    || existingStudentByEmail.map(s -> "WARDEN".equalsIgnoreCase(s.getCreatedBy())).orElse(false);
+            if (createdByWarden) {
+                return ResponseEntity.status(HttpStatus.CONFLICT)
+                        .body(ApiResponse.error("Your account has already been created by your warden. Please log in."));
             }
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiResponse.error("This email is already registered. Please log in using your existing account."));
         }
 
-        org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder encoder = new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder();
+        if (userRepository != null && userRepository.findByUsernameIgnoreCase(username).isPresent()) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiResponse.error("Username is already taken. Please choose another username."));
+        }
+
+        if (!rollNumber.isBlank() && studentRepository != null && studentRepository.findByRollNumberIgnoreCase(rollNumber).isPresent()) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiResponse.error("This register number is already registered."));
+        }
 
         User user = null;
         if (userRepository != null) {
@@ -101,26 +120,30 @@ public class AuthorizationController {
                 user = User.builder()
                         .username(username)
                         .email(email)
-                        .password(encoder.encode(password))
+                        .password(PASSWORD_ENCODER.encode(password))
                         .fullName(fullName)
                         .phone(phone)
+                        .createdBy("SELF")
                         .active(true)
                         .roles(Set.of(Role.builder().id("ROLE_STUDENT").name("ROLE_STUDENT").build()))
                         .build();
                 user = userRepository.save(user);
-            } catch (Exception e) {
-                // Fallback
+            } catch (DuplicateKeyException ex) {
+                return ResponseEntity.status(HttpStatus.CONFLICT)
+                        .body(ApiResponse.error("This email is already registered. Please log in using your existing account."));
             }
         }
 
         Student student = null;
         if (studentRepository != null) {
             try {
-                Long studentUserId = user != null && user.getId() != null ? (long) Math.abs(user.getId().hashCode()) : (long) Math.abs(username.hashCode());
+                String authUserId = user != null ? user.getId() : null;
+                Long studentUserId = authUserId != null ? (long) Math.abs(authUserId.hashCode()) : (long) Math.abs(username.hashCode());
                 student = Student.builder()
+                        .authUserId(authUserId)
                         .userId(studentUserId)
                         .fullName(fullName)
-                        .rollNumber("")
+                        .rollNumber(rollNumber.isBlank() ? null : rollNumber)
                         .email(email)
                         .phone(phone)
                         .yearOfStudy(yearOfStudy)
@@ -128,11 +151,25 @@ public class AuthorizationController {
                         .hostelBlock("Unassigned")
                         .roomNumber("Unassigned")
                         .status("ACTIVE")
+                        .createdBy("SELF")
                         .absenceStreak(0)
                         .build();
                 student = studentRepository.save(student);
-            } catch (Exception e) {
-                // Fallback
+            } catch (Exception ex) {
+                if (user != null && user.getId() != null && userRepository != null) {
+                    try {
+                        userRepository.deleteById(user.getId());
+                        log.warn("Rolled back registered user {} after student profile save failed: {}", user.getId(), ex.getMessage());
+                    } catch (Exception rollbackEx) {
+                        log.error("Rollback failed for user {}: {}", user.getId(), rollbackEx.getMessage());
+                    }
+                }
+                if (ex instanceof DuplicateKeyException) {
+                    return ResponseEntity.status(HttpStatus.CONFLICT)
+                            .body(ApiResponse.error("This email is already registered. Please log in using your existing account."));
+                }
+                return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                        .body(ApiResponse.error("Registration failed while creating student profile. Please try again."));
             }
         }
 
@@ -151,16 +188,18 @@ public class AuthorizationController {
         data.put("role", roleStr);
         data.put("roles", List.of(roleName));
         data.put("userId", user != null && user.getId() != null ? user.getId() : Math.abs(username.hashCode()));
-        data.put("studentId", student != null && student.getId() != null ? student.getId() : Math.abs(username.hashCode()));
         if (student != null) {
+            data.put("studentId", student.getId());
+            data.put("authUserId", student.getAuthUserId());
             data.put("numericUserId", student.getUserId());
+            data.put("rollNumber", student.getRollNumber());
             data.put("roomNumber", student.getRoomNumber());
             data.put("hostelBlock", student.getHostelBlock());
             data.put("department", student.getDepartment());
             data.put("yearOfStudy", student.getYearOfStudy());
         }
 
-        return ResponseEntity.ok(ApiResponse.success("User registered successfully", data));
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success("User registered successfully", data));
     }
 
     @PostMapping("/login")
@@ -211,6 +250,12 @@ public class AuthorizationController {
         CompletableFuture<Student> studentFuture = (isStudentRole && studentRepository != null)
                 ? CompletableFuture.supplyAsync(() -> {
                     try {
+                        Optional<Student> byAuth = resolvedUser.getId() != null
+                                ? studentRepository.findByAuthUserId(resolvedUser.getId())
+                                : Optional.empty();
+                        if (byAuth.isPresent()) {
+                            return byAuth.get();
+                        }
                         Long hashedUserId = resolvedUser.getId() != null ? (long) Math.abs(resolvedUser.getId().hashCode()) : null;
                         return studentRepository.findFirstByUserIdOrEmailIgnoreCaseOrRollNumberIgnoreCase(
                                 hashedUserId, email, username).orElse(null);
@@ -247,12 +292,26 @@ public class AuthorizationController {
         data.put("userId", user.getId() != null ? user.getId() : Math.abs(username.hashCode()));
         if (matchedStudent != null) {
             data.put("studentId", matchedStudent.getId());
+            data.put("authUserId", matchedStudent.getAuthUserId());
             data.put("numericUserId", matchedStudent.getUserId());
+            if (matchedStudent.getFullName() != null && !matchedStudent.getFullName().isBlank()) {
+                data.put("fullName", matchedStudent.getFullName());
+            }
+            if (matchedStudent.getPhone() != null && !matchedStudent.getPhone().isBlank()) {
+                data.put("phone", matchedStudent.getPhone());
+            }
             data.put("roomNumber", matchedStudent.getRoomNumber());
             data.put("hostelBlock", matchedStudent.getHostelBlock());
             data.put("rollNumber", matchedStudent.getRollNumber());
             data.put("department", matchedStudent.getDepartment());
             data.put("yearOfStudy", matchedStudent.getYearOfStudy());
+            data.put("status", matchedStudent.getStatus());
+            data.put("profileMissing", false);
+        } else if (isStudentRole) {
+            log.error("Data consistency issue (Scenario E): Authenticated user '{}' (userId={}) has ROLE_STUDENT but missing Student profile.",
+                    username, user.getId());
+            data.put("profileMissing", true);
+            data.put("studentProfileError", "Student profile not found for your account. Please contact your warden or administrator.");
         } else {
             data.put("studentId", user.getId() != null ? user.getId() : Math.abs(username.hashCode()));
         }

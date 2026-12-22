@@ -45,8 +45,9 @@ export default function ProfilePage({ roleKey = "student", gradient = "from-blue
           phone: isAdmin ? "9876543934" : ((dbWarden?.phone) || (parsed.phone && parsed.phone !== "—" && parsed.phone.trim() !== "" ? parsed.phone : (isWarden ? "6912587432" : ""))),
           room: parsed.roomNumber || parsed.room || (isAdmin || isWarden ? "—" : "Unassigned"),
           department: isAdmin ? "Hostel Administration" : (isWarden ? "Warden" : (parsed.department || "General")),
+          year: parsed.yearOfStudy ? `${parsed.yearOfStudy} Year` : (parsed.year || "—"),
           block: (dbWarden?.block || dbWarden?.hostelBlock) || (parsed.hostelBlock || parsed.block || (isWarden ? "Block D" : "Unassigned")),
-          employeeId: isAdmin ? "ADM-101" : (parsed.employeeId || parsed.rollNumber || parsed.username || (parsed.id ? String(parsed.id) : (isWarden ? "W-102" : ""))),
+          employeeId: isAdmin ? "ADM-101" : (parsed.rollNumber || parsed.employeeId || (isWarden ? "W-102" : (parsed.username || (parsed.id ? String(parsed.id) : "")))),
           role: (parsed.role || roleKey || "student").toUpperCase(),
         };
       }
@@ -62,6 +63,7 @@ export default function ProfilePage({ roleKey = "student", gradient = "from-blue
       phone: isAdmin ? "9876543934" : (isWarden ? (dbWarden?.phone || "6912587432") : ""),
       room: isAdmin || isWarden ? "—" : "Unassigned",
       department: isAdmin ? "Hostel Administration" : (isWarden ? "Warden" : "General"),
+      year: "—",
       block: isAdmin ? "Block A" : (isWarden ? "Block D" : "Unassigned"),
       employeeId: isAdmin ? "ADM-101" : (isWarden ? "W-102" : ""),
       role: (roleKey || "student").toUpperCase(),
@@ -69,6 +71,7 @@ export default function ProfilePage({ roleKey = "student", gradient = "from-blue
   };
 
   const [profile, setProfile] = useState(getSavedUser());
+  const [profileError, setProfileError] = useState("");
   const [editOpen, setEditOpen] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
   const [editForm, setEditForm] = useState({ ...profile });
@@ -140,10 +143,12 @@ export default function ProfilePage({ roleKey = "student", gradient = "from-blue
             phone: livePhone,
             room: liveRoom,
             department: liveDept,
+            year: apiData.yearOfStudy ? `${apiData.yearOfStudy} Year` : (profile.year || "—"),
             block: liveBlock,
             employeeId: liveEmpId,
             role: (apiData.role || roleKey || (isAdmin ? "admin" : "user")).toUpperCase(),
           };
+          setProfileError("");
           setProfile(updated);
           const saved = localStorage.getItem("user");
           const parsed = saved ? JSON.parse(saved) : {};
@@ -156,6 +161,7 @@ export default function ProfilePage({ roleKey = "student", gradient = "from-blue
             phone: updated.phone,
             roomNumber: updated.room,
             department: updated.department,
+            yearOfStudy: apiData.yearOfStudy ?? parsed.yearOfStudy,
             hostelBlock: updated.block,
             rollNumber: updated.employeeId,
             employeeId: updated.employeeId,
@@ -163,6 +169,9 @@ export default function ProfilePage({ roleKey = "student", gradient = "from-blue
           window.dispatchEvent(new Event("userProfileUpdated"));
         }
       } catch (err) {
+        if (isMounted && roleKey === "student" && err?.response?.status === 404) {
+          setProfileError(err?.response?.data?.message || "Student profile not found for your account. Please contact your warden or administrator.");
+        }
         console.warn("Failed to load live profile from API:", err.message);
       }
     };
@@ -188,7 +197,7 @@ export default function ProfilePage({ roleKey = "student", gradient = "from-blue
   })();
 
   const fields = roleKey === "student"
-    ? [{ label: "Room Number", key: "room" }, { label: "Department", key: "department" }, { label: "Hostel Block", key: "block" }, { label: "Email", key: "email" }, { label: "Phone", key: "phone" }]
+    ? [{ label: "Register Number", key: "employeeId" }, { label: "Room Number", key: "room" }, { label: "Department", key: "department" }, { label: "Year of Study", key: "year" }, { label: "Hostel Block", key: "block" }, { label: "Email", key: "email" }, { label: "Phone", key: "phone" }]
     : (roleKey === "admin" || (profile.role && profile.role.toLowerCase() === "admin"))
     ? [{ label: "Employee ID", key: "employeeId" }, { label: "Email", key: "email" }, { label: "Phone", key: "phone" }, { label: "Department", key: "department" }]
     : [{ label: "Employee ID", key: "employeeId" }, { label: "Email", key: "email" }, { label: "Phone", key: "phone" }, { label: "Department", key: "department" }, { label: "Hostel Block", key: "block" }];
@@ -274,6 +283,11 @@ export default function ProfilePage({ roleKey = "student", gradient = "from-blue
       <div className="bg-white rounded-2xl border border-blue-50 shadow-sm overflow-hidden">
         <div className={cls("h-24 bg-gradient-to-r", gradient)} />
         <div className="px-6 pb-5">
+          {profileError && (
+            <div className="mt-3 mb-3 bg-amber-50 border border-amber-200 text-amber-800 text-xs px-3.5 py-2.5 rounded-xl font-medium">
+              {profileError}
+            </div>
+          )}
           <div className="flex items-end gap-4 -mt-7 mb-4">
             <div className={cls("w-14 h-14 rounded-2xl border-4 border-white shadow-md flex items-center justify-center text-white font-bold text-lg", avatarBg)}>{computedInitials}</div>
             <div className="pb-1">

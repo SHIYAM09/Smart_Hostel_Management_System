@@ -136,8 +136,8 @@ class AuthServiceTest {
 
         when(userRepository.existsByUsername("existing_user")).thenReturn(true);
 
-        com.hostel.auth.security.BadRequestException ex = assertThrows(
-                com.hostel.auth.security.BadRequestException.class,
+        com.hostel.auth.security.DuplicateResourceException ex = assertThrows(
+                com.hostel.auth.security.DuplicateResourceException.class,
                 () -> authService.register(request)
         );
 
@@ -148,18 +148,18 @@ class AuthServiceTest {
     void testRegisterDuplicateEmail() {
         RegisterRequest request = RegisterRequest.builder()
                 .username("new_user")
-                .email("existing@example.com")
+                .email("  EXISTING@example.com ")
                 .password("password123")
                 .build();
 
         when(userRepository.existsByUsername("new_user")).thenReturn(false);
         when(userRepository.existsByEmail("existing@example.com")).thenReturn(true);
 
-        com.hostel.auth.security.BadRequestException ex = assertThrows(
-                com.hostel.auth.security.BadRequestException.class,
+        com.hostel.auth.security.DuplicateResourceException ex = assertThrows(
+                com.hostel.auth.security.DuplicateResourceException.class,
                 () -> authService.register(request)
         );
 
-        assertEquals("Email is already registered.", ex.getMessage());
+        assertEquals("This email is already registered. Please log in using your existing account.", ex.getMessage());
     }
 }

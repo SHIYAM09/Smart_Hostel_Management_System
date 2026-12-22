@@ -8,6 +8,7 @@ import com.hostel.auth.dto.*;
 import com.hostel.auth.entity.Role;
 import com.hostel.auth.entity.User;
 import com.hostel.auth.security.BadRequestException;
+import com.hostel.auth.security.DuplicateResourceException;
 import com.hostel.auth.security.ResourceNotFoundException;
 import com.hostel.auth.security.UnauthorizedException;
 import com.hostel.auth.repository.*;
@@ -64,26 +65,38 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public AuthResponse register(RegisterRequest request) {
-        if (userRepository.existsByUsername(request.getUsername())) {
-            throw new BadRequestException("Username already exists.");
+        String normalizedUsername = request.getUsername() != null ? request.getUsername().trim() : "";
+        String normalizedEmail = request.getEmail() != null ? request.getEmail().trim().toLowerCase(Locale.ROOT) : "";
+
+        if (normalizedUsername.isEmpty()) {
+            throw new BadRequestException("Username is required.");
+        }
+        if (normalizedEmail.isEmpty()) {
+            throw new BadRequestException("Email is required.");
         }
 
-        if (userRepository.existsByEmail(request.getEmail())) {
-            throw new BadRequestException("Email is already registered.");
+        if (Boolean.TRUE.equals(userRepository.existsByUsername(normalizedUsername))
+                || Boolean.TRUE.equals(userRepository.existsByUsernameIgnoreCase(normalizedUsername))) {
+            throw new DuplicateResourceException("Username already exists.");
+        }
+
+        if (Boolean.TRUE.equals(userRepository.existsByEmail(normalizedEmail))
+                || Boolean.TRUE.equals(userRepository.existsByEmailIgnoreCase(normalizedEmail))) {
+            throw new DuplicateResourceException("This email is already registered. Please log in using your existing account.");
         }
 
         Role studentRole = roleRepository.findByName("ROLE_STUDENT")
                 .orElseGet(() -> roleRepository.save(Role.builder().name("ROLE_STUDENT").description("Student Role").build()));
         Set<Role> roles = Collections.singleton(studentRole);
 
-        String name = request.getFullName() != null && !request.getFullName().isBlank() ? request.getFullName() : request.getUsername();
+        String name = request.getFullName() != null && !request.getFullName().isBlank() ? request.getFullName().trim() : normalizedUsername;
 
         User user = User.builder()
-                .username(request.getUsername())
-                .email(request.getEmail())
+                .username(normalizedUsername)
+                .email(normalizedEmail)
                 .password(passwordEncoder.encode(request.getPassword()))
                 .fullName(name)
-                .phone(request.getPhone())
+                .phone(request.getPhone() != null ? request.getPhone().trim() : null)
                 .active(true)
                 .roles(roles)
                 .build();
@@ -91,7 +104,7 @@ public class AuthServiceImpl implements AuthService {
         userRepository.save(user);
 
         Authentication authentication = authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(request.getUsername(), request.getPassword())
+                new UsernamePasswordAuthenticationToken(normalizedUsername, request.getPassword())
         );
 
         String accessToken = jwtUtil.generateAccessToken(authentication);
@@ -124,9 +137,12 @@ public class AuthServiceImpl implements AuthService {
                     new UsernamePasswordAuthenticationToken(request.getUsernameOrEmail(), request.getPassword())
             );
 
-            User user = userRepository.findByUsername(request.getUsernameOrEmail())
-                    .orElseGet(() -> userRepository.findByEmail(request.getUsernameOrEmail())
-                            .orElseThrow(() -> new ResourceNotFoundException("User not found")));
+            String identifier = request.getUsernameOrEmail() != null ? request.getUsernameOrEmail().trim() : "";
+            User user = userRepository.findByUsername(identifier)
+                    .or(() -> userRepository.findByEmail(identifier.toLowerCase(Locale.ROOT)))
+                    .or(() -> userRepository.findByUsernameIgnoreCase(identifier))
+                    .or(() -> userRepository.findByEmailIgnoreCase(identifier))
+                    .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
             String accessToken = jwtUtil.generateAccessToken(authentication);
             String refreshTokenStr = jwtUtil.generateRefreshToken(user.getUsername());

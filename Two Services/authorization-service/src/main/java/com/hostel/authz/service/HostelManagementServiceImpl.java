@@ -4,12 +4,15 @@ import com.hostel.authz.dto.*;
 import com.hostel.authz.entity.*;
 import com.hostel.authz.security.AuthorizationException;
 import com.hostel.authz.security.BadRequestException;
+import com.hostel.authz.security.DuplicateResourceException;
 import com.hostel.authz.security.ResourceNotFoundException;
 import com.hostel.authz.repository.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
@@ -23,6 +26,8 @@ import java.util.stream.Collectors;
 public class HostelManagementServiceImpl implements HostelManagementService {
 
     private static final Logger log = LoggerFactory.getLogger(HostelManagementServiceImpl.class);
+    private static final BCryptPasswordEncoder PASSWORD_ENCODER = new BCryptPasswordEncoder();
+    private static final String EMAIL_REGEX = "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$";
 
     private final UserRepository userRepository;
     private final StudentRepository studentRepository;
@@ -132,8 +137,11 @@ public class HostelManagementServiceImpl implements HostelManagementService {
 
         Student student = null;
         if (user != null && user.getId() != null) {
-            long hashedUserId = (long) Math.abs(user.getId().hashCode());
-            student = studentRepository.findByUserId(hashedUserId).orElse(null);
+            student = studentRepository.findByAuthUserId(user.getId()).orElse(null);
+            if (student == null) {
+                long hashedUserId = (long) Math.abs(user.getId().hashCode());
+                student = studentRepository.findByUserId(hashedUserId).orElse(null);
+            }
         }
         if (student == null && !finalEmail.isBlank()) {
             student = studentRepository.findByEmailIgnoreCase(finalEmail).orElse(null);
@@ -154,6 +162,9 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         if (student != null) {
             if (student.getId() != null && !student.getId().isBlank()) {
                 ownedIds.add(student.getId().trim());
+            }
+            if (student.getAuthUserId() != null && !student.getAuthUserId().isBlank()) {
+                ownedIds.add(student.getAuthUserId().trim());
             }
             if (student.getUserId() != null) {
                 ownedIds.add(String.valueOf(student.getUserId()));
@@ -230,7 +241,8 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         if (student == null) {
             User u = userRepository.findById(safe).orElse(null);
             if (u != null) {
-                student = studentRepository.findByUserId((long) Math.abs(u.getId().hashCode()))
+                student = studentRepository.findByAuthUserId(u.getId())
+                        .or(() -> studentRepository.findByUserId((long) Math.abs(u.getId().hashCode())))
                         .or(() -> u.getEmail() != null ? studentRepository.findByEmailIgnoreCase(u.getEmail()) : Optional.empty())
                         .orElse(null);
             }
@@ -238,6 +250,7 @@ public class HostelManagementServiceImpl implements HostelManagementService {
 
         if (student != null) {
             if (student.getId() != null && !student.getId().isBlank()) ids.add(student.getId().trim());
+            if (student.getAuthUserId() != null && !student.getAuthUserId().isBlank()) ids.add(student.getAuthUserId().trim());
             if (student.getUserId() != null) ids.add(String.valueOf(student.getUserId()));
             if (student.getRollNumber() != null && !student.getRollNumber().isBlank()) ids.add(student.getRollNumber().trim());
         }
@@ -276,28 +289,130 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     // --- STUDENTS ---
     @Override
     public StudentDto createStudent(CreateStudentRequest request) {
+        String email = request.getEmail() != null ? request.getEmail().trim().toLowerCase(Locale.ROOT) : "";
+        String rollNumber = request.getRollNumber() != null ? request.getRollNumber().trim() : "";
+        String fullName = request.getFullName() != null ? request.getFullName().trim() : "";
+        String phone = request.getPhone() != null ? request.getPhone().trim() : "";
+        String department = (request.getDepartment() != null && !request.getDepartment().isBlank()) ? request.getDepartment().trim() : "General";
+        int yearOfStudy = (request.getYearOfStudy() != null && request.getYearOfStudy() > 0) ? request.getYearOfStudy() : 1;
+        String roomNumber = (request.getRoomNumber() != null && !request.getRoomNumber().isBlank()) ? request.getRoomNumber().trim() : "Unassigned";
+        String hostelBlock = resolveHostelBlock(roomNumber, request.getHostelBlock());
+        String status = (request.getStatus() != null && !request.getStatus().isBlank()) ? request.getStatus().trim().toUpperCase(Locale.ROOT) : "ACTIVE";
+
+        if (fullName.isBlank()) {
+            throw new BadRequestException("Student name is required.");
+        }
+        if (rollNumber.isBlank()) {
+            throw new BadRequestException("Register/Roll number is required.");
+        }
+
         User user = null;
-        if (request.getUserId() != null) {
+        if (request.getAuthUserId() != null && !request.getAuthUserId().isBlank()) {
+            user = userRepository.findById(request.getAuthUserId().trim()).orElse(null);
+        } else if (request.getUserId() != null) {
             user = userRepository.findById(String.valueOf(request.getUserId())).orElse(null);
         }
 
+        if (user == null) {
+            if (email.isBlank()) {
+                throw new BadRequestException("Student email is required.");
+            }
+            if (!email.matches(EMAIL_REGEX)) {
+                throw new BadRequestException("Please enter a valid email address.");
+            }
+            String rawPassword = request.getPassword() != null ? request.getPassword() : "";
+            if (rawPassword.length() < 6) {
+                throw new BadRequestException("Password must be at least 6 characters.");
+            }
+        } else if (email.isBlank() && user.getEmail() != null) {
+            email = user.getEmail().trim().toLowerCase(Locale.ROOT);
+        }
+
+        // Prevent duplicate accounts across auth users and student profiles (Scenario A)
+        if (!email.isBlank()) {
+            boolean emailExistsInUsers = user == null && userRepository.findByEmailIgnoreCase(email).isPresent();
+            boolean emailExistsInStudents = studentRepository.findByEmailIgnoreCase(email).isPresent();
+            if (emailExistsInUsers || emailExistsInStudents) {
+                throw new DuplicateResourceException("A user with this email is already registered.");
+            }
+        }
+        if (studentRepository.findByRollNumberIgnoreCase(rollNumber).isPresent()) {
+            throw new DuplicateResourceException("A student with this register number is already registered.");
+        }
+
+        boolean createdAuthUser = false;
+        if (user == null) {
+            String requestedUsername = request.getUsername() != null ? request.getUsername().trim() : "";
+            String candidateUsername = requestedUsername.isBlank() ? email : requestedUsername;
+            if (userRepository.findByUsernameIgnoreCase(candidateUsername).isPresent()) {
+                if (!requestedUsername.isBlank()) {
+                    throw new DuplicateResourceException("A user with this username is already registered.");
+                }
+                candidateUsername = email + "_" + System.currentTimeMillis();
+            }
+
+            User newUser = User.builder()
+                    .username(candidateUsername)
+                    .email(email)
+                    .password(PASSWORD_ENCODER.encode(request.getPassword()))
+                    .fullName(fullName)
+                    .phone(phone)
+                    .createdBy("WARDEN")
+                    .active(true)
+                    .roles(Set.of(Role.builder().id("ROLE_STUDENT").name("ROLE_STUDENT").build()))
+                    .build();
+
+            try {
+                user = userRepository.save(newUser);
+                createdAuthUser = true;
+            } catch (DuplicateKeyException ex) {
+                throw new DuplicateResourceException("A user with this email is already registered.");
+            }
+        }
+
+        String linkedAuthUserId = user.getId();
+        Long numericUserId = request.getUserId() != null
+                ? request.getUserId()
+                : (linkedAuthUserId != null ? (long) Math.abs(linkedAuthUserId.hashCode()) : (long) Math.abs(email.hashCode()));
+        String effectiveEmail = !email.isBlank() ? email : (user.getEmail() != null ? user.getEmail().trim().toLowerCase(Locale.ROOT) : null);
+        String effectivePhone = !phone.isBlank() ? phone : user.getPhone();
+
         Student student = Student.builder()
-                .userId(request.getUserId())
-                .fullName(request.getFullName() != null ? request.getFullName() : (user != null ? user.getFullName() : request.getRollNumber()))
-                .email(user != null ? user.getEmail() : null)
-                .phone(user != null ? user.getPhone() : null)
-                .rollNumber(request.getRollNumber())
-                .department(request.getDepartment())
-                .yearOfStudy(request.getYearOfStudy())
-                .hostelBlock(request.getHostelBlock())
-                .roomNumber(request.getRoomNumber())
-                .status(request.getStatus() != null ? request.getStatus() : "ACTIVE")
+                .authUserId(linkedAuthUserId)
+                .userId(numericUserId)
+                .fullName(fullName)
+                .email(effectiveEmail)
+                .phone(effectivePhone)
+                .rollNumber(rollNumber)
+                .department(department)
+                .yearOfStudy(yearOfStudy)
+                .hostelBlock(hostelBlock)
+                .roomNumber(roomNumber)
+                .status(status)
+                .createdBy("WARDEN")
+                .absenceStreak(0)
                 .build();
 
-        Student saved = studentRepository.save(student);
-        evictIdentityCache();
-        log.info("Student created successfully: {}", saved.getRollNumber());
-        return mapToStudentDto(saved);
+        try {
+            Student saved = studentRepository.save(student);
+            evictIdentityCache();
+            log.info("Warden created student account and profile: rollNumber={}, email={}, authUserId={}",
+                    saved.getRollNumber(), saved.getEmail(), saved.getAuthUserId());
+            return mapToStudentDto(saved);
+        } catch (Exception ex) {
+            if (createdAuthUser && linkedAuthUserId != null) {
+                try {
+                    userRepository.deleteById(linkedAuthUserId);
+                    log.warn("Rolled back created auth user {} after student profile save failure: {}", linkedAuthUserId, ex.getMessage());
+                } catch (Exception rollbackEx) {
+                    log.error("Failed to roll back auth user {} after student profile save error: {}", linkedAuthUserId, rollbackEx.getMessage());
+                }
+            }
+            if (ex instanceof DuplicateKeyException) {
+                throw new DuplicateResourceException("A user with this email or register number is already registered.");
+            }
+            throw ex;
+        }
     }
 
     @Override
@@ -308,17 +423,56 @@ public class HostelManagementServiceImpl implements HostelManagementService {
                         .findFirst()
                         .orElseThrow(() -> new ResourceNotFoundException("Student not found with id: " + id)));
 
-        if (dto.getFullName() != null) student.setFullName(dto.getFullName());
-        if (dto.getRollNumber() != null) student.setRollNumber(dto.getRollNumber());
-        if (dto.getDepartment() != null) student.setDepartment(dto.getDepartment());
+        String previousEmail = student.getEmail();
+        if (dto.getEmail() != null && !dto.getEmail().isBlank()) {
+            String normalizedEmail = dto.getEmail().trim().toLowerCase(Locale.ROOT);
+            if (!normalizedEmail.matches(EMAIL_REGEX)) {
+                throw new BadRequestException("Please enter a valid email address.");
+            }
+            studentRepository.findByEmailIgnoreCase(normalizedEmail).ifPresent(other -> {
+                if (!Objects.equals(other.getId(), student.getId())) {
+                    throw new DuplicateResourceException("A user with this email is already registered.");
+                }
+            });
+            userRepository.findByEmailIgnoreCase(normalizedEmail).ifPresent(otherUser -> {
+                if (student.getAuthUserId() == null || !Objects.equals(otherUser.getId(), student.getAuthUserId())) {
+                    throw new DuplicateResourceException("A user with this email is already registered.");
+                }
+            });
+            student.setEmail(normalizedEmail);
+        }
+        if (dto.getRollNumber() != null && !dto.getRollNumber().isBlank()) {
+            String normalizedRoll = dto.getRollNumber().trim();
+            studentRepository.findByRollNumberIgnoreCase(normalizedRoll).ifPresent(other -> {
+                if (!Objects.equals(other.getId(), student.getId())) {
+                    throw new DuplicateResourceException("A student with this register number is already registered.");
+                }
+            });
+            student.setRollNumber(normalizedRoll);
+        }
+        if (dto.getFullName() != null) student.setFullName(dto.getFullName().trim());
+        if (dto.getDepartment() != null) student.setDepartment(dto.getDepartment().trim());
         if (dto.getYearOfStudy() != null) student.setYearOfStudy(dto.getYearOfStudy());
-        if (dto.getHostelBlock() != null) student.setHostelBlock(dto.getHostelBlock());
-        if (dto.getRoomNumber() != null) student.setRoomNumber(dto.getRoomNumber());
-        if (dto.getPhone() != null) student.setPhone(dto.getPhone());
-        if (dto.getEmail() != null) student.setEmail(dto.getEmail());
-        if (dto.getStatus() != null) student.setStatus(dto.getStatus());
+        if (dto.getHostelBlock() != null) student.setHostelBlock(dto.getHostelBlock().trim());
+        if (dto.getRoomNumber() != null) student.setRoomNumber(dto.getRoomNumber().trim());
+        if (dto.getPhone() != null) student.setPhone(dto.getPhone().trim());
+        if (dto.getStatus() != null) student.setStatus(dto.getStatus().trim().toUpperCase(Locale.ROOT));
 
         Student saved = studentRepository.save(student);
+
+        User linkedUser = null;
+        if (saved.getAuthUserId() != null && !saved.getAuthUserId().isBlank()) {
+            linkedUser = userRepository.findById(saved.getAuthUserId()).orElse(null);
+        } else if (previousEmail != null && !previousEmail.isBlank()) {
+            linkedUser = userRepository.findByEmailIgnoreCase(previousEmail).orElse(null);
+        }
+        if (linkedUser != null) {
+            if (saved.getFullName() != null && !saved.getFullName().isBlank()) linkedUser.setFullName(saved.getFullName());
+            if (saved.getPhone() != null) linkedUser.setPhone(saved.getPhone());
+            if (saved.getEmail() != null && !saved.getEmail().isBlank()) linkedUser.setEmail(saved.getEmail());
+            userRepository.save(linkedUser);
+        }
+
         evictIdentityCache();
         return mapToStudentDto(saved);
     }
@@ -328,28 +482,38 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         StudentIdentity identity = resolveStudentIdentity(username);
         Student student = identity.student();
         if (student == null) {
-            student = Student.builder()
-                    .userId(identity.numericUserId())
-                    .fullName(identity.fullName())
-                    .email(identity.email())
-                    .phone(identity.phone())
-                    .rollNumber(identity.rollNumber())
-                    .department("General")
-                    .yearOfStudy(1)
-                    .hostelBlock("Unassigned")
-                    .roomNumber("Unassigned")
-                    .status("ACTIVE")
-                    .absenceStreak(0)
-                    .build();
+            log.error("Data consistency issue (Scenario E): User '{}' attempted profile update with missing Student profile.", username);
+            throw new ResourceNotFoundException("Student profile not found for your account. Please contact your warden or administrator.");
         }
 
+        // Only update student-editable fields; never let students change id, authUserId, userId, rollNumber, status, createdBy, or role
         if (dto.getFullName() != null && !dto.getFullName().isBlank()) student.setFullName(dto.getFullName().trim());
         if (dto.getDepartment() != null && !dto.getDepartment().isBlank()) student.setDepartment(dto.getDepartment().trim());
-        if (dto.getYearOfStudy() != null) student.setYearOfStudy(dto.getYearOfStudy());
+        if (dto.getYearOfStudy() != null && dto.getYearOfStudy() > 0) student.setYearOfStudy(dto.getYearOfStudy());
         if (dto.getHostelBlock() != null && !dto.getHostelBlock().isBlank()) student.setHostelBlock(dto.getHostelBlock().trim());
         if (dto.getRoomNumber() != null && !dto.getRoomNumber().isBlank()) student.setRoomNumber(dto.getRoomNumber().trim());
         if (dto.getPhone() != null) student.setPhone(dto.getPhone().trim());
-        if (dto.getEmail() != null && !dto.getEmail().isBlank()) student.setEmail(dto.getEmail().trim());
+        if (dto.getEmail() != null && !dto.getEmail().isBlank()) {
+            String normalizedEmail = dto.getEmail().trim().toLowerCase(Locale.ROOT);
+            if (!normalizedEmail.matches(EMAIL_REGEX)) {
+                throw new BadRequestException("Please enter a valid email address.");
+            }
+            if (!normalizedEmail.equalsIgnoreCase(student.getEmail() != null ? student.getEmail() : "")) {
+                String currentStudentId = student.getId();
+                String currentUserId = identity.user() != null ? identity.user().getId() : null;
+                studentRepository.findByEmailIgnoreCase(normalizedEmail).ifPresent(other -> {
+                    if (!Objects.equals(other.getId(), currentStudentId)) {
+                        throw new DuplicateResourceException("This email is already registered to another account.");
+                    }
+                });
+                userRepository.findByEmailIgnoreCase(normalizedEmail).ifPresent(otherUser -> {
+                    if (currentUserId == null || !Objects.equals(otherUser.getId(), currentUserId)) {
+                        throw new DuplicateResourceException("This email is already registered to another account.");
+                    }
+                });
+                student.setEmail(normalizedEmail);
+            }
+        }
 
         Student saved = studentRepository.save(student);
 
@@ -387,6 +551,17 @@ public class HostelManagementServiceImpl implements HostelManagementService {
                         .findFirst())
                 .map(this::mapToStudentDto)
                 .orElseThrow(() -> new ResourceNotFoundException("Student not found with id: " + id));
+    }
+
+    @Override
+    public StudentDto getMyStudentProfile(String username) {
+        StudentIdentity identity = resolveStudentIdentity(username);
+        if (identity.student() == null) {
+            log.error("Data consistency issue (Scenario E): Authenticated user '{}' (authUserId={}) does not have a linked Student profile.",
+                    username, identity.user() != null ? identity.user().getId() : null);
+            throw new ResourceNotFoundException("Student profile not found for your account. Please contact your warden or administrator.");
+        }
+        return getStudentByUsername(username);
     }
 
     @Override
@@ -1884,6 +2059,7 @@ public class HostelManagementServiceImpl implements HostelManagementService {
 
         return StudentDto.builder()
                 .id(mappedId)
+                .authUserId(s.getAuthUserId())
                 .userId(s.getUserId())
                 .rollNumber(s.getRollNumber())
                 .fullName(s.getFullName())
@@ -1894,6 +2070,7 @@ public class HostelManagementServiceImpl implements HostelManagementService {
                 .hostelBlock(resolvedBlock)
                 .roomNumber(s.getRoomNumber())
                 .status(s.getStatus())
+                .createdBy(s.getCreatedBy())
                 .build();
     }
 

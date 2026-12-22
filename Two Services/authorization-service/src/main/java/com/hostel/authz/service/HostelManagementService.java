@@ -15,6 +15,7 @@ public interface HostelManagementService {
     void deleteStudent(String id);
     StudentDto getStudentById(String id);
     StudentDto getStudentByUsername(String username);
+    StudentDto getMyStudentProfile(String username);
     List<StudentDto> getAllStudents();
     List<StudentDto> searchStudents(String query);
     void assertStudentOwnsIdentifier(String username, String requestedIdentifier);

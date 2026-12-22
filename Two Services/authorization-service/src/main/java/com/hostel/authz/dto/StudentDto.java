@@ -12,6 +12,7 @@ import lombok.NoArgsConstructor;
 public class StudentDto {
 
     private Object id;
+    private String authUserId;
     private Long userId;
     private String rollNumber;
     private String fullName;
@@ -22,4 +23,5 @@ public class StudentDto {
     private String hostelBlock;
     private String roomNumber;
     private String status;
+    private String createdBy;
 }

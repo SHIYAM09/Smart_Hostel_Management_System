@@ -15,6 +15,7 @@ import lombok.NoArgsConstructor;
 public class CreateStudentRequest {
 
     private Long userId;
+    private String authUserId;
 
     @NotBlank(message = "Roll number is required")
     private String rollNumber;
@@ -22,6 +23,10 @@ public class CreateStudentRequest {
     @NotBlank(message = "Full name is required")
     private String fullName;
 
+    private String email;
+    private String phone;
+    private String username;
+    private String password;
     private String department;
 
     @Positive(message = "Year of study must be a positive number")

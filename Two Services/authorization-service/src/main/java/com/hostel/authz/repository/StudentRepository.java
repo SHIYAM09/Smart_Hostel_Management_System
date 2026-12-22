@@ -12,6 +12,7 @@ public interface StudentRepository extends MongoRepository<Student, String> {
     Optional<Student> findByRollNumber(String rollNumber);
     Optional<Student> findByRollNumberIgnoreCase(String rollNumber);
     Optional<Student> findByEmailIgnoreCase(String email);
+    Optional<Student> findByAuthUserId(String authUserId);
     Optional<Student> findByUserId(Long userId);
     Optional<Student> findFirstByUserIdOrEmailIgnoreCaseOrRollNumberIgnoreCase(Long userId, String email, String rollNumber);
     List<Student> findByHostelBlock(String hostelBlock);

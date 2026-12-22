@@ -86,18 +86,31 @@ public class DatabaseSanitizer implements CommandLineRunner {
                 }
             }
 
-            if (s.getRollNumber() != null && !s.getRollNumber().isBlank()) {
-                s.setRollNumber("");
-                studentRepository.save(s);
-                log.info("Sanitized Student {} -> cleared rollNumber", s.getFullName());
+            boolean studentDirty = false;
+            if (s.getRollNumber() != null && s.getRollNumber().isBlank()) {
+                s.setRollNumber(null);
+                studentDirty = true;
+            }
+            if (s.getEmail() != null) {
+                String normEmail = s.getEmail().trim().toLowerCase(java.util.Locale.ROOT);
+                if (normEmail.isEmpty()) {
+                    s.setEmail(null);
+                    studentDirty = true;
+                } else if (!normEmail.equals(s.getEmail())) {
+                    s.setEmail(normEmail);
+                    studentDirty = true;
+                }
             }
 
             String rm = s.getRoomNumber() != null ? s.getRoomNumber().trim().toUpperCase() : "";
             String targetBlock = resolveBlock(rm, s.getHostelBlock());
             if (!targetBlock.equalsIgnoreCase(s.getHostelBlock())) {
                 s.setHostelBlock(targetBlock);
-                studentRepository.save(s);
+                studentDirty = true;
                 log.info("Sanitized Student {} ({}) block -> {}", s.getFullName(), rm, targetBlock);
+            }
+            if (studentDirty) {
+                studentRepository.save(s);
             }
         }
 
@@ -136,6 +149,13 @@ public class DatabaseSanitizer implements CommandLineRunner {
                 List<com.hostel.authz.entity.User> users = userRepository.findAll();
                 for (com.hostel.authz.entity.User u : users) {
                     boolean dirty = false;
+                    if (u.getEmail() != null) {
+                        String norm = u.getEmail().trim().toLowerCase(java.util.Locale.ROOT);
+                        if (!norm.equals(u.getEmail())) {
+                            u.setEmail(norm);
+                            dirty = true;
+                        }
+                    }
                     java.util.Set<com.hostel.authz.entity.Role> updatedRoles = new java.util.HashSet<>();
                     if (u.getRoles() == null || u.getRoles().isEmpty()) {
                         updatedRoles.add(com.hostel.authz.entity.Role.builder().id("ROLE_STUDENT").name("ROLE_STUDENT").build());

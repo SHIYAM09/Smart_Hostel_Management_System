@@ -22,10 +22,12 @@ const EMPTY_FORM = {
   name: "",
   rollNo: "",
   room: "",
+  block: "Block D",
   course: "",
   year: "1st",
   phone: "",
   email: "",
+  password: "",
   status: "active",
 };
 
@@ -42,6 +44,8 @@ export default function WardenStudents() {
   const [viewS, setViewS] = useState(null);
   const [editS, setEditS] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [formError, setFormError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   const filtered = (students || []).filter(
     (s) =>
@@ -56,13 +60,34 @@ export default function WardenStudents() {
 
   const openAddModal = () => {
     setForm(EMPTY_FORM);
+    setFormError("");
     setAddModalOpen(true);
   };
 
-  const handleCreate = () => {
-    if (!form.name || !form.rollNo) return;
-    addStudent(form);
-    setAddModalOpen(false);
+  const handleCreate = async () => {
+    setFormError("");
+    if (!form.name.trim() || !form.rollNo.trim()) {
+      setFormError("Student name and register/roll number are required.");
+      return;
+    }
+    const trimmedEmail = (form.email || "").trim().toLowerCase();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setFormError("Please enter a valid student email address.");
+      return;
+    }
+    if (!form.password || form.password.length < 6) {
+      setFormError("Password must be at least 6 characters so the student can log in.");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await addStudent({ ...form, email: trimmedEmail });
+      setAddModalOpen(false);
+    } catch (err) {
+      setFormError(err?.response?.data?.message || err?.message || "Failed to add student.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const openEdit = (student) => {
@@ -297,17 +322,22 @@ export default function WardenStudents() {
 
       <Modal open={addModalOpen} onClose={() => setAddModalOpen(false)} title="Add New Student">
         <div className="space-y-4">
+          {formError && (
+            <div className="bg-red-500/10 border border-red-500/30 text-red-400 text-xs px-3 py-2 rounded-lg font-medium">
+              {formError}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <FormField label="Full Name" darkMode>
-              <Input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="e.g. Rahul Sharma" darkMode />
+              <Input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="e.g. Sathish" darkMode />
             </FormField>
-            <FormField label="Roll Number" darkMode>
-              <Input value={form.rollNo} onChange={(e) => setForm((f) => ({ ...f, rollNo: e.target.value }))} placeholder="e.g. 22CS099" darkMode />
+            <FormField label="Register / Roll Number" darkMode>
+              <Input value={form.rollNo} onChange={(e) => setForm((f) => ({ ...f, rollNo: e.target.value }))} placeholder="e.g. 123456" darkMode />
             </FormField>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <FormField label="Room Number" darkMode>
-              <Input value={form.room} onChange={(e) => setForm((f) => ({ ...f, room: e.target.value }))} placeholder="e.g. A-101" darkMode />
+              <Input value={form.room} onChange={(e) => setForm((f) => ({ ...f, room: e.target.value }))} placeholder="e.g. D-214" darkMode />
             </FormField>
             <FormField label="Year" darkMode>
               <Select value={form.year} onChange={(e) => setForm((f) => ({ ...f, year: e.target.value }))} darkMode>
@@ -318,23 +348,31 @@ export default function WardenStudents() {
               </Select>
             </FormField>
           </div>
-          <FormField label="Course / Department" darkMode>
-            <Input value={form.course} onChange={(e) => setForm((f) => ({ ...f, course: e.target.value }))} placeholder="e.g. B.Tech CSE" darkMode />
-          </FormField>
+          <div className="grid grid-cols-2 gap-3">
+            <FormField label="Course / Department" darkMode>
+              <Input value={form.course} onChange={(e) => setForm((f) => ({ ...f, course: e.target.value }))} placeholder="e.g. CSE" darkMode />
+            </FormField>
+            <FormField label="Hostel Block" darkMode>
+              <Input value={form.block} onChange={(e) => setForm((f) => ({ ...f, block: e.target.value }))} placeholder="e.g. Block D" darkMode />
+            </FormField>
+          </div>
           <div className="grid grid-cols-2 gap-3">
             <FormField label="Phone" darkMode>
               <Input value={form.phone} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} placeholder="9876543210" darkMode />
             </FormField>
             <FormField label="Email" darkMode>
-              <Input value={form.email} onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))} placeholder="student@hostel.com" darkMode />
+              <Input value={form.email} onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))} placeholder="student@example.com" darkMode />
             </FormField>
           </div>
+          <FormField label="Initial Login Password" darkMode>
+            <Input type="password" value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} placeholder="Minimum 6 characters" darkMode />
+          </FormField>
           <div className="flex gap-3 pt-1">
             <Button variant="secondary" onClick={() => setAddModalOpen(false)} className="flex-1">
               Cancel
             </Button>
-            <Button onClick={handleCreate} className="flex-1">
-              Create Student
+            <Button onClick={handleCreate} disabled={submitting} className="flex-1">
+              {submitting ? "Creating..." : "Create Student"}
             </Button>
           </div>
         </div>

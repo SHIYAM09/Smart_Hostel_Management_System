@@ -16,6 +16,8 @@ public class Student {
     private String id;
 
     @Indexed
+    private String authUserId;
+    @Indexed
     private Long userId;
     private String fullName;
     @Indexed
@@ -28,5 +30,6 @@ public class Student {
     @Indexed
     private String email;
     private String status;
+    private String createdBy;
     private Integer absenceStreak;
 }

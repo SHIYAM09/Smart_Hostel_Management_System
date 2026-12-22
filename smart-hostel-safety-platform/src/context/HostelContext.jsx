@@ -1181,16 +1181,20 @@ export function HostelProvider({ children }) {
 
   const addStudent = useCallback(async (studentData) => {
     try {
+      const parsedYear = parseInt(String(studentData.year || studentData.yearOfStudy || "1").replace(/\D+/g, ""), 10) || 1;
+      const normalizedEmail = (studentData.email || "").trim().toLowerCase();
       const created = await wardenService.createStudent({
-        fullName: studentData.name || studentData.fullName,
-        rollNumber: studentData.rollNo || studentData.rollNumber,
-        roomNumber: studentData.room || studentData.roomNumber || "Unassigned",
-        hostelBlock: studentData.block || studentData.hostelBlock || "Block D",
-        department: studentData.department || studentData.course || "CSE",
+        fullName: (studentData.name || studentData.fullName || "").trim(),
+        rollNumber: (studentData.rollNo || studentData.rollNumber || "").trim(),
+        roomNumber: (studentData.room || studentData.roomNumber || "").trim() || "Unassigned",
+        hostelBlock: (studentData.block || studentData.hostelBlock || "").trim() || "Block D",
+        department: (studentData.department || studentData.course || "").trim() || "CSE",
         status: (studentData.status || "active").toUpperCase(),
-        yearOfStudy: Number(studentData.year) || 1,
-        phone: studentData.phone || "",
-        email: studentData.email || "",
+        yearOfStudy: parsedYear,
+        phone: (studentData.phone || "").trim(),
+        email: normalizedEmail,
+        password: studentData.password || "",
+        username: studentData.username || "",
       });
 
       const newStudentObj = {
@@ -1206,17 +1210,20 @@ export function HostelProvider({ children }) {
         hostelBlock: created?.hostelBlock || studentData.block || studentData.hostelBlock || "Block D",
         course: created?.department || studentData.course || studentData.department || "B.Tech IT",
         department: created?.department || studentData.course || studentData.department || "B.Tech IT",
-        year: created?.yearOfStudy ? `${created.yearOfStudy} Year` : (studentData.year || "1 Year"),
+        year: created?.yearOfStudy ? `${created.yearOfStudy} Year` : `${parsedYear} Year`,
         phone: created?.phone || studentData.phone || "",
-        email: created?.email || studentData.email || "",
+        email: created?.email || normalizedEmail,
         status: (created?.status || studentData.status || "active").toLowerCase(),
         streak: "—",
       };
 
       setStudents((prev) => [...prev, newStudentObj]);
-      showToast(`Student ${studentData.name || studentData.fullName} added successfully.`);
+      showToast(`Student ${newStudentObj.fullName} added successfully.`);
+      return newStudentObj;
     } catch (err) {
-      showToast(err?.response?.data?.message || err?.message || "Failed to create student in database.", "error");
+      const msg = err?.response?.data?.message || err?.message || "Failed to create student in database.";
+      showToast(msg, "error");
+      throw err;
     }
   }, [showToast]);
 
