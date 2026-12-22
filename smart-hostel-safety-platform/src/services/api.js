@@ -70,10 +70,20 @@ function configUrl(err) {
 authApi.interceptors.response.use((res) => res, handleResponseError);
 mainApi.interceptors.response.use((res) => res, handleResponseError);
 
+let warmUpPromise = null;
+
 export const authService = {
   warmUp: () => {
+    if (warmUpPromise) return warmUpPromise;
     const healthUrl = `${AUTH_BASE_URL.replace(/\/api\/v1\/?$/, "")}/actuator/health`;
-    return axios.get(healthUrl, { timeout: 60000 }).catch(() => {});
+    warmUpPromise = axios
+      .get(healthUrl, { timeout: 60000 })
+      .then(() => true)
+      .catch(() => false)
+      .finally(() => {
+        setTimeout(() => { warmUpPromise = null; }, 30000);
+      });
+    return warmUpPromise;
   },
   register: async (userData) => {
     const res = await authApi.post("/auth/register", userData);

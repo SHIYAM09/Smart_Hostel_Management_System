@@ -1,7 +1,8 @@
-import { useState, lazy, Suspense } from "react";
+import { useState, useEffect, lazy, Suspense } from "react";
 
 import { useAuth } from "./hooks/useAuth";
 import { useHostel } from "./context/HostelContext";
+import { authService } from "./services/api";
 
 import { Sidebar } from "./layouts/Sidebar";
 import { Topbar } from "./layouts/Topbar";
@@ -80,6 +81,47 @@ export default function App() {
 
   const handleLogin = (r, name, token, refreshToken, userObj) => login(r, name, token, refreshToken, userObj);
   const handleLogout = () => { logout(); setAdminS("dashboard"); setWardenS("dashboard"); setStudentS("home"); };
+
+  // Warm up backend immediately and preload active role's lazy page chunks for instant tab switches
+  useEffect(() => {
+    authService.warmUp();
+  }, []);
+
+  useEffect(() => {
+    if (!loggedIn) return;
+    const timer = setTimeout(() => {
+      if (role === "student") {
+        import("./pages/student/StudentAttendance");
+        import("./pages/student/StudentLeave");
+        import("./pages/student/StudentComplaints");
+        import("./pages/student/MessMenu");
+        import("./pages/student/VisitorRequest");
+        import("./pages/student/StudentProfile");
+        import("./pages/shared/SharedNotifications");
+      } else if (role === "warden") {
+        import("./pages/warden/WardenStudents");
+        import("./pages/warden/WardenRooms");
+        import("./pages/warden/WardenAttendance");
+        import("./pages/warden/WardenLeave");
+        import("./pages/warden/VisitorVerification");
+        import("./pages/warden/WardenComplaints");
+        import("./pages/warden/WardenMessMenu");
+        import("./pages/warden/MessAnalytics");
+        import("./pages/warden/ResourceMonitor");
+        import("./pages/warden/AISafetyMonitor");
+        import("./pages/warden/WardenProfile");
+      } else if (role === "admin") {
+        import("./pages/admin/AdminWardens");
+        import("./pages/admin/AdminHostels");
+        import("./pages/admin/AdminAllStudents");
+        import("./pages/admin/AdminComplaints");
+        import("./pages/admin/AdminMessUtilityMonitoring");
+        import("./pages/admin/AdminReports");
+        import("./pages/admin/AdminProfile");
+      }
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [loggedIn, role]);
 
   const currentTitle = role === "admin" ? ADMIN_TITLES[adminS] : role === "warden" ? WARDEN_TITLES[wardenS] : STUDENT_TITLES[studentS];
   const roleSubtitle = role === "admin" ? "Administrator Portal" : role === "warden" ? "Warden Portal" : "Student Portal";

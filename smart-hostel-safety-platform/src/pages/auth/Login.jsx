@@ -56,11 +56,23 @@ export default function Login({ onLogin, onRegister }) {
   const [loading, setLoading] = useState(false);
   const [activeDemoRole, setActiveDemoRole] = useState(null);
   const [error, setError] = useState("");
+  const [serverWaking, setServerWaking] = useState(false);
   const [isForgotModalOpen, setIsForgotModalOpen] = useState(false);
 
   // Silently wake up the backend on page load to avoid cold-start delays
   useEffect(() => {
-    authService.warmUp();
+    let active = true;
+    const timer = setTimeout(() => {
+      if (active) setServerWaking(true);
+    }, 1500);
+    authService.warmUp().finally(() => {
+      clearTimeout(timer);
+      if (active) setServerWaking(false);
+    });
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, []);
 
   const completeAuthSession = (response, identifier) => {
@@ -278,6 +290,13 @@ export default function Login({ onLogin, onRegister }) {
                   />
                 </div>
               </div>
+
+              {serverWaking && !error && (
+                <div className="flex items-center gap-2 p-2.5 bg-blue-50 rounded-xl border border-blue-100 text-xs text-blue-700 font-medium">
+                  <span className="w-3.5 h-3.5 border-2 border-blue-300 border-t-blue-600 rounded-full animate-spin shrink-0" />
+                  <span>Waking up backend server, this may take a few seconds...</span>
+                </div>
+              )}
 
               {error && (
                 <div className="flex items-center gap-2 p-3 bg-red-50 rounded-xl border border-red-100 text-sm text-red-700 font-medium">

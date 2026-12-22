@@ -1,7 +1,7 @@
 // Animated counter component for statistics with smooth counting animation.
 import { useEffect, useState, useRef } from "react";
 
-export function AnimatedCounter({ value, duration = 1500, suffix = "", prefix = "", decimals = 0 }) {
+export function AnimatedCounter({ value, duration = 250, suffix = "", prefix = "", decimals = 0 }) {
   const [displayValue, setDisplayValue] = useState(0);
   const [isVisible, setIsVisible] = useState(false);
   const ref = useRef(null);

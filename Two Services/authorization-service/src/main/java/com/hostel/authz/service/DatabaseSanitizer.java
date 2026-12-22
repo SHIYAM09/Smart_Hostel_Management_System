@@ -41,7 +41,18 @@ public class DatabaseSanitizer implements CommandLineRunner {
     }
 
     @Override
-    public void run(String... args) throws Exception {
+    public void run(String... args) {
+        // Run startup sanitization asynchronously so HTTP endpoints (/login, /actuator/health) respond immediately on cold start
+        java.util.concurrent.CompletableFuture.runAsync(() -> {
+            try {
+                runSanitization();
+            } catch (Exception e) {
+                log.warn("Async DatabaseSanitizer encountered an error: {}", e.getMessage());
+            }
+        });
+    }
+
+    private void runSanitization() {
         log.info("Running DatabaseSanitizer to fix room blocks, student blocks, room occupancy, and purge mock food wastage...");
 
         List<com.hostel.authz.entity.FoodWastage> wastageLogs = foodWastageRepository.findAll();

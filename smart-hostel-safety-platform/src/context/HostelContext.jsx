@@ -22,12 +22,24 @@ export function HostelProvider({ children }) {
     return [];
   };
 
-  const [complaints, setComplaints] = useState([]);
-  const [leaveRequests, setLeaveRequests] = useState([]);
-  const [visitors, setVisitors] = useState([]);
+  const readCachedObject = (key) => {
+    if (!localStorage.getItem("token")) return null;
+    const saved = localStorage.getItem(key);
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+      } catch {}
+    }
+    return null;
+  };
+
+  const [complaints, setComplaints] = useState(() => readCachedArray("hostel_complaints"));
+  const [leaveRequests, setLeaveRequests] = useState(() => readCachedArray("hostel_leave_requests"));
+  const [visitors, setVisitors] = useState(() => readCachedArray("hostel_visitors"));
   const [attendance, setAttendance] = useState(() => readCachedArray("hostel_attendance"));
-  const [notifications, setNotifications] = useState([]);
-  const [messFeedback, setMessFeedback] = useState([]);
+  const [notifications, setNotifications] = useState(() => readCachedArray("hostel_notifications"));
+  const [messFeedback, setMessFeedback] = useState(() => readCachedArray("hostel_mess_feedback"));
 
   const DEFAULT_WEEKLY_MENU = [
     { id: 1, dayOfWeek: "Monday", day: "Monday", breakfast: "Idli, Vada, Sambhar, Chutney", lunch: "South Indian Thali, Rice, Sambar, Rasam, Curd", snacks: "Samosa, Tea/Coffee", dinner: "Chapati, Paneer Butter Masala, Veg Biryani, Sweet" },
@@ -63,7 +75,7 @@ export function HostelProvider({ children }) {
 
   const [rooms, setRooms] = useState(() => readCachedArray("hostel_rooms"));
 
-  const [dashboardMetrics, setDashboardMetrics] = useState(null);
+  const [dashboardMetrics, setDashboardMetrics] = useState(() => readCachedObject("hostel_dashboard_metrics"));
   const [toasts, setToasts] = useState([]);
   const [loading, setLoading] = useState(false);
 
@@ -72,7 +84,7 @@ export function HostelProvider({ children }) {
   const studentsRef = useRef(students);
   studentsRef.current = students;
 
-  const CACHE_TTL_MS = 15000;
+  const CACHE_TTL_MS = 60000;
 
   const dedupFetch = useCallback((key, fn, { force = false, ttl = CACHE_TTL_MS } = {}) => {
     const token = localStorage.getItem("token");
@@ -522,6 +534,7 @@ export function HostelProvider({ children }) {
             : await studentService.getDashboard();
         if (res) {
           setDashboardMetrics(res);
+          localStorage.setItem("hostel_dashboard_metrics", JSON.stringify(res));
         }
       } catch (err) {
         console.warn("Failed to fetch dashboard metrics:", err);
@@ -616,7 +629,72 @@ export function HostelProvider({ children }) {
     setLoading(false);
   }, [refreshNotifications, refreshDashboard]);
 
-  // No initial mount background fetches. APIs execute strictly on-demand per page or UI action!
+  // Background role-aware prefetching so tab switches and dashboards respond instantaneously
+  const prefetchRoleData = useCallback(() => {
+    const token = localStorage.getItem("token");
+    if (!token) return;
+    const role = getUserRole();
+    const timer = setTimeout(() => {
+      if (!localStorage.getItem("token")) return;
+      if (role === "student") {
+        Promise.allSettled([
+          refreshComplaints(),
+          refreshLeaveRequests(),
+          refreshVisitors(),
+          refreshMess(),
+          refreshNotifications(),
+        ]);
+      } else if (role === "warden") {
+        Promise.allSettled([
+          refreshStudents(),
+          refreshRooms(),
+          refreshAttendance(),
+          refreshComplaints(),
+          refreshLeaveRequests(),
+          refreshVisitors(),
+          refreshMess(),
+          refreshNotifications(),
+        ]);
+      } else if (role === "admin") {
+        Promise.allSettled([
+          refreshStudents(),
+          refreshWardens(),
+          refreshHostelBlocks(),
+          refreshRooms(),
+          refreshComplaints(),
+          refreshLeaveRequests(),
+          refreshVisitors(),
+          refreshNotifications(),
+          refreshMess(),
+        ]);
+      }
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [
+    refreshAttendance,
+    refreshComplaints,
+    refreshHostelBlocks,
+    refreshLeaveRequests,
+    refreshMess,
+    refreshNotifications,
+    refreshRooms,
+    refreshStudents,
+    refreshVisitors,
+    refreshWardens,
+  ]);
+
+  useEffect(() => {
+    let cleanup = prefetchRoleData();
+    const onAuthChanged = () => {
+      if (cleanup) cleanup();
+      cleanup = prefetchRoleData();
+    };
+    window.addEventListener("authSessionChanged", onAuthChanged);
+    return () => {
+      if (cleanup) cleanup();
+      window.removeEventListener("authSessionChanged", onAuthChanged);
+    };
+  }, [prefetchRoleData]);
 
   // Sync student profile info into existing DB attendance records
   useEffect(() => {

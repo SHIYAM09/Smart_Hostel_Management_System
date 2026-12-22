@@ -16,6 +16,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 @RestController
@@ -27,16 +28,21 @@ public class AuthorizationController {
     private final JwtUtil jwtUtil;
     private final UserRepository userRepository;
     private final StudentRepository studentRepository;
+    private final com.hostel.authz.security.JwtAuthFilter jwtAuthFilter;
     private final Map<String, String> otpStore = new ConcurrentHashMap<>();
+    private static final org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder PASSWORD_ENCODER =
+            new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder();
 
     public AuthorizationController(AuthorizationService authorizationService,
                                    JwtUtil jwtUtil,
                                    @Autowired(required = false) UserRepository userRepository,
-                                   @Autowired(required = false) StudentRepository studentRepository) {
+                                   @Autowired(required = false) StudentRepository studentRepository,
+                                   @Autowired(required = false) com.hostel.authz.security.JwtAuthFilter jwtAuthFilter) {
         this.authorizationService = authorizationService;
         this.jwtUtil = jwtUtil;
         this.userRepository = userRepository;
         this.studentRepository = studentRepository;
+        this.jwtAuthFilter = jwtAuthFilter;
     }
 
     @PostMapping("/register")
@@ -167,35 +173,20 @@ public class AuthorizationController {
             return ResponseEntity.badRequest().body(ApiResponse.error("Username or Email and password are required"));
         }
 
-        org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder encoder = new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder();
-
         User user = null;
         if (userRepository != null) {
             try {
-                Optional<User> uOpt = userRepository.findByUsername(usernameOrEmail);
-                if (uOpt.isEmpty()) {
-                    uOpt = userRepository.findByEmail(usernameOrEmail);
+                user = userRepository.findFirstByUsernameIgnoreCaseOrEmailIgnoreCase(usernameOrEmail, usernameOrEmail).orElse(null);
+                if (user == null) {
+                    user = userRepository.findByUsername(usernameOrEmail)
+                            .or(() -> userRepository.findByEmail(usernameOrEmail))
+                            .orElse(null);
                 }
-                if (uOpt.isPresent()) {
-                    user = uOpt.get();
-                }
-            } catch (Exception e) {
-                // Fallback
+            } catch (Exception ignored) {
             }
         }
 
         if (user == null) {
-            return ResponseEntity.badRequest().body(ApiResponse.error("Invalid email/username or password"));
-        }
-
-        boolean passwordMatches = false;
-        if (user.getPassword() != null && !user.getPassword().isBlank()) {
-            passwordMatches = encoder.matches(password, user.getPassword()) || password.equals(user.getPassword());
-        } else {
-            passwordMatches = true;
-        }
-
-        if (!passwordMatches) {
             return ResponseEntity.badRequest().body(ApiResponse.error("Invalid email/username or password"));
         }
 
@@ -206,7 +197,6 @@ public class AuthorizationController {
 
         String roleName = "ROLE_STUDENT";
         String roleStr = "student";
-
         if (user.getRoles() != null && !user.getRoles().isEmpty()) {
             Role r = user.getRoles().iterator().next();
             if (r.getName() != null) {
@@ -215,23 +205,34 @@ public class AuthorizationController {
             }
         }
 
-        String accessToken = jwtUtil.generateToken(username, List.of(roleName));
+        // Start Student lookup in parallel while BCrypt runs on CPU so Atlas round-trip is overlapped
+        final User resolvedUser = user;
+        final boolean isStudentRole = "ROLE_STUDENT".equalsIgnoreCase(roleName);
+        CompletableFuture<Student> studentFuture = (isStudentRole && studentRepository != null)
+                ? CompletableFuture.supplyAsync(() -> {
+                    try {
+                        Long hashedUserId = resolvedUser.getId() != null ? (long) Math.abs(resolvedUser.getId().hashCode()) : null;
+                        return studentRepository.findFirstByUserIdOrEmailIgnoreCaseOrRollNumberIgnoreCase(
+                                hashedUserId, email, username).orElse(null);
+                    } catch (Exception ignored) {
+                        return null;
+                    }
+                })
+                : CompletableFuture.completedFuture(null);
 
-        Student matchedStudent = null;
-        if ("ROLE_STUDENT".equalsIgnoreCase(roleName) && studentRepository != null) {
-            try {
-                if (user.getId() != null) {
-                    matchedStudent = studentRepository.findByUserId((long) Math.abs(user.getId().hashCode())).orElse(null);
-                }
-                if (matchedStudent == null && !email.isBlank()) {
-                    matchedStudent = studentRepository.findByEmailIgnoreCase(email).orElse(null);
-                }
-                if (matchedStudent == null && !username.isBlank()) {
-                    matchedStudent = studentRepository.findByRollNumberIgnoreCase(username).orElse(null);
-                }
-            } catch (Exception ignored) {
-            }
+        boolean passwordMatches;
+        if (user.getPassword() != null && !user.getPassword().isBlank()) {
+            passwordMatches = PASSWORD_ENCODER.matches(password, user.getPassword()) || password.equals(user.getPassword());
+        } else {
+            passwordMatches = true;
         }
+
+        if (!passwordMatches) {
+            return ResponseEntity.badRequest().body(ApiResponse.error("Invalid email/username or password"));
+        }
+
+        String accessToken = jwtUtil.generateToken(username, List.of(roleName));
+        Student matchedStudent = studentFuture.join();
 
         Map<String, Object> data = new HashMap<>();
         data.put("accessToken", accessToken);
@@ -300,7 +301,10 @@ public class AuthorizationController {
 
     @PostMapping("/logout")
     @Operation(summary = "Perform logout and blacklist session token")
-    public ResponseEntity<ApiResponse<String>> logout() {
+    public ResponseEntity<ApiResponse<String>> logout(@RequestHeader(value = "Authorization", required = false) String authHeader) {
+        if (jwtAuthFilter != null && authHeader != null && !authHeader.isBlank()) {
+            jwtAuthFilter.evictToken(authHeader);
+        }
         return ResponseEntity.ok(ApiResponse.success("Logged out successfully", "Logged out"));
     }
 

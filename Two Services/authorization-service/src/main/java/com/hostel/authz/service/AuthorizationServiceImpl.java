@@ -18,6 +18,8 @@ public class AuthorizationServiceImpl implements AuthorizationService {
     private final ApiAccessLogRepository apiAccessLogRepository;
     private final AiChatHistoryRepository aiChatHistoryRepository;
     private final com.hostel.authz.security.JwtUtil jwtUtil;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.hostel.authz.security.JwtAuthFilter jwtAuthFilter;
 
     public AuthorizationServiceImpl(JwtBlacklistRepository blacklistRepository,
                                     RolePermissionRepository permissionRepository,
@@ -60,6 +62,9 @@ public class AuthorizationServiceImpl implements AuthorizationService {
 
     @Override
     public ApiResponse<String> blacklistToken(BlacklistRequest request) {
+        if (jwtAuthFilter != null && request.getToken() != null) {
+            jwtAuthFilter.evictToken(request.getToken());
+        }
         JwtBlacklist blacklist = JwtBlacklist.builder()
                 .token(request.getToken())
                 .reason(request.getReason() != null ? request.getReason() : "MANUAL_REVOCATION")

@@ -16,6 +16,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Service
@@ -85,6 +86,14 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     }
 
     // --- STUDENT IDENTITY & OWNERSHIP RESOLUTION ---
+    private static final long IDENTITY_CACHE_TTL_MS = 60_000L;
+    private record CachedIdentity(StudentIdentity identity, long expiresAt) {}
+    private final Map<String, CachedIdentity> identityCache = new ConcurrentHashMap<>();
+
+    private void evictIdentityCache() {
+        identityCache.clear();
+    }
+
     private record StudentIdentity(
             User user,
             Student student,
@@ -105,6 +114,12 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         }
 
         String safe = username.trim();
+        String cacheKey = safe.toLowerCase();
+        long now = System.currentTimeMillis();
+        CachedIdentity cached = identityCache.get(cacheKey);
+        if (cached != null && cached.expiresAt() > now) {
+            return cached.identity();
+        }
         User user = userRepository.findByUsername(safe)
                 .or(() -> userRepository.findByEmail(safe))
                 .or(() -> userRepository.findByUsernameIgnoreCase(safe))
@@ -183,7 +198,14 @@ public class HostelManagementServiceImpl implements HostelManagementService {
                 ? student.getPhone().trim()
                 : finalPhone;
 
-        return new StudentIdentity(user, student, canonicalId, numericUserId, displayName, displayEmail, displayPhone, roomNumber, hostelBlock, rollNumber, Collections.unmodifiableSet(ownedIds));
+        StudentIdentity result = new StudentIdentity(user, student, canonicalId, numericUserId, displayName, displayEmail, displayPhone, roomNumber, hostelBlock, rollNumber, Collections.unmodifiableSet(ownedIds));
+        if (user != null || student != null) {
+            if (identityCache.size() > 2000) {
+                identityCache.clear();
+            }
+            identityCache.put(cacheKey, new CachedIdentity(result, now + IDENTITY_CACHE_TTL_MS));
+        }
+        return result;
     }
 
     private Set<String> resolveIdsForStudentIdentifier(String identifier) {
@@ -273,6 +295,7 @@ public class HostelManagementServiceImpl implements HostelManagementService {
                 .build();
 
         Student saved = studentRepository.save(student);
+        evictIdentityCache();
         log.info("Student created successfully: {}", saved.getRollNumber());
         return mapToStudentDto(saved);
     }
@@ -295,7 +318,9 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         if (dto.getEmail() != null) student.setEmail(dto.getEmail());
         if (dto.getStatus() != null) student.setStatus(dto.getStatus());
 
-        return mapToStudentDto(studentRepository.save(student));
+        Student saved = studentRepository.save(student);
+        evictIdentityCache();
+        return mapToStudentDto(saved);
     }
 
     @Override
@@ -336,6 +361,7 @@ public class HostelManagementServiceImpl implements HostelManagementService {
             userRepository.save(user);
         }
 
+        evictIdentityCache();
         return mapToStudentDto(saved);
     }
 
@@ -350,6 +376,7 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         } else if (studentRepository.existsById(id)) {
             studentRepository.deleteById(id);
         }
+        evictIdentityCache();
     }
 
     @Override
@@ -1096,19 +1123,21 @@ public class HostelManagementServiceImpl implements HostelManagementService {
 
         Visitor saved = visitorRepository.save(visitor);
 
-        // Auto-create Warden Notification for full DB & UI sync
-        try {
-            notificationRepository.save(Notification.builder()
-                    .title("New Visitor Pass Request")
-                    .message(saved.getStudentName() + " requested visitor pass for " + saved.getVisitorName() + " (" + (saved.getRelationship() != null ? saved.getRelationship() : "Parent") + ")")
-                    .type("info")
-                    .forRole("warden")
-                    .read(false)
-                    .createdAt(LocalDateTime.now())
-                    .build());
-        } catch (Exception e) {
-            log.warn("Failed to create warden notification for visitor pass: {}", e.getMessage());
-        }
+        // Auto-create Warden Notification asynchronously so student submit responds immediately
+        CompletableFuture.runAsync(() -> {
+            try {
+                notificationRepository.save(Notification.builder()
+                        .title("New Visitor Pass Request")
+                        .message(saved.getStudentName() + " requested visitor pass for " + saved.getVisitorName() + " (" + (saved.getRelationship() != null ? saved.getRelationship() : "Parent") + ")")
+                        .type("info")
+                        .forRole("warden")
+                        .read(false)
+                        .createdAt(LocalDateTime.now())
+                        .build());
+            } catch (Exception e) {
+                log.warn("Failed to create warden notification for visitor pass: {}", e.getMessage());
+            }
+        });
 
         return saved;
     }
