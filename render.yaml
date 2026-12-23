@@ -1,0 +1,44 @@
+services:
+  # 1. Oracle Authentication & Authorization Service (Port 8081)
+  - type: web
+    name: smart-hostel-auth-service
+    runtime: docker
+    rootDir: Two Services/authentication-service
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /actuator/health/liveness
+    envVars:
+      - key: SERVER_PORT
+        value: "8081"
+      - key: SPRING_DATASOURCE_URL
+        sync: false
+      - key: SPRING_DATASOURCE_USERNAME
+        sync: false
+      - key: SPRING_DATASOURCE_PASSWORD
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: INTERNAL_SERVICE_SECRET
+        sync: false
+      - key: AUTHZ_SERVICE_URL
+        value: https://smart-hostel-management-system-8cdx.onrender.com
+
+  # 2. MongoDB Hostel Application Service (Port 8082)
+  - type: web
+    name: smart-hostel-management-system
+    runtime: docker
+    rootDir: Two Services/authorization-service
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /actuator/health/liveness
+    envVars:
+      - key: SERVER_PORT
+        value: "8082"
+      - key: SPRING_DATA_MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: INTERNAL_SERVICE_SECRET
+        sync: false
+      - key: AUTH_SERVICE_URL
+        value: https://smart-hostel-auth-service.onrender.com
+      - key: ALLOW_LOCAL_MONGO_FALLBACK
+        value: "false"

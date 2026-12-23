@@ -145,18 +145,23 @@ const BACKOFF_DELAYS_MS = [1500, 3000, 6000, 12000];
 
 const probeHealthOnce = async () => {
   if (healthState.activeProbe) return healthState.activeProbe;
-  const baseRoot = AUTH_BASE_URL.replace(/\/api\/v1\/?$/, "");
-  const livenessUrl = `${baseRoot}/actuator/health/liveness`;
-  const fallbackUrl = `${baseRoot}/actuator/health`;
+  const authRoot = AUTH_BASE_URL.replace(/\/api\/v1\/?$/, "");
+  const mainRoot = MAIN_BASE_URL.replace(/\/api\/v1\/?$/, "");
 
-  healthState.activeProbe = axios
-    .get(livenessUrl, { timeout: 6000 })
-    .catch((err) => {
+  const probeRoot = (root) =>
+    axios.get(`${root}/actuator/health/liveness`, { timeout: 8000 }).catch((err) => {
       if (err.response && err.response.status === 404) {
-        return axios.get(fallbackUrl, { timeout: 6000 });
+        return axios.get(`${root}/actuator/health`, { timeout: 8000 });
       }
       throw err;
-    })
+    });
+
+  // Warm up MongoDB service in parallel without blocking Oracle auth readiness if URLs differ
+  if (mainRoot && mainRoot !== authRoot) {
+    probeRoot(mainRoot).catch(() => {});
+  }
+
+  healthState.activeProbe = probeRoot(authRoot)
     .then(() => {
       markBackendOnline();
       return true;

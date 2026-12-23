@@ -1,5 +1,5 @@
 server:
-  port: ${SERVER_PORT:8081}
+  port: ${PORT:${SERVER_PORT:8081}}
   compression:
     enabled: true
     min-response-size: 1024
@@ -44,6 +44,8 @@ spring:
         order_updates: true
         query:
           plan_cache_max_size: 512
+        temp:
+          use_jdbc_metadata_defaults: false
         dialect: org.hibernate.dialect.OracleDialect
 
 jwt:
