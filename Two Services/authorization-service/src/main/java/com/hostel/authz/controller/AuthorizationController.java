@@ -36,6 +36,9 @@ public class AuthorizationController {
     private final StudentRepository studentRepository;
     private final com.hostel.authz.security.JwtAuthFilter jwtAuthFilter;
     private final Map<String, String> otpStore = new ConcurrentHashMap<>();
+
+    @Autowired(required = false)
+    private org.springframework.cache.CacheManager cacheManager;
     private static final org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder PASSWORD_ENCODER =
             new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder();
 
@@ -199,12 +202,20 @@ public class AuthorizationController {
             data.put("yearOfStudy", student.getYearOfStudy());
         }
 
+        if (cacheManager != null) {
+            for (String cacheName : List.of("staffDashboard", "students", "rooms")) {
+                org.springframework.cache.Cache c = cacheManager.getCache(cacheName);
+                if (c != null) c.clear();
+            }
+        }
+
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success("User registered successfully", data));
     }
 
     @PostMapping("/login")
     @Operation(summary = "User Login", description = "Authenticates user and returns a valid signed JWT Access Token and user details.")
     public ResponseEntity<ApiResponse<Map<String, Object>>> login(@RequestBody Map<String, String> request) {
+        long startNs = System.nanoTime();
         String usernameOrEmail = request.getOrDefault("usernameOrEmail", request.getOrDefault("username", "")).trim();
         String password = request.getOrDefault("password", "");
 
@@ -316,6 +327,8 @@ public class AuthorizationController {
             data.put("studentId", user.getId() != null ? user.getId() : Math.abs(username.hashCode()));
         }
 
+        long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
+        log.info("PERF_LOGIN service=authorization-service user={} durationMs={}", username, durationMs);
         return ResponseEntity.ok(ApiResponse.success("Login successful", data));
     }
 

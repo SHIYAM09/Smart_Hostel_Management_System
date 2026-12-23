@@ -9,7 +9,16 @@ import com.hostel.authz.security.ResourceNotFoundException;
 import com.hostel.authz.repository.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -48,6 +57,12 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     private final UtilityMonitoringRepository utilityMonitoringRepository;
     private final NotificationRepository notificationRepository;
     private final HostelBlockRepository hostelBlockRepository;
+
+    @Autowired(required = false)
+    private MongoTemplate mongoTemplate;
+
+    @Autowired(required = false)
+    private CacheManager cacheManager;
 
     @org.springframework.beans.factory.annotation.Autowired
     public HostelManagementServiceImpl(UserRepository userRepository,
@@ -95,8 +110,17 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     private record CachedIdentity(StudentIdentity identity, long expiresAt) {}
     private final Map<String, CachedIdentity> identityCache = new ConcurrentHashMap<>();
 
+    private void evictCaches(String... cacheNames) {
+        if (cacheManager == null || cacheNames == null) return;
+        for (String name : cacheNames) {
+            Cache c = cacheManager.getCache(name);
+            if (c != null) c.clear();
+        }
+    }
+
     private void evictIdentityCache() {
         identityCache.clear();
+        evictCaches("students", "wardens", "rooms", "staffDashboard", "studentDashboard");
     }
 
     private record StudentIdentity(
@@ -149,12 +173,8 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         if (student == null) {
             student = studentRepository.findByRollNumberIgnoreCase(safe).orElse(null);
         }
-        if (student == null && user != null && user.getFullName() != null && !user.getFullName().isBlank()) {
-            final String uFull = user.getFullName().trim();
-            student = studentRepository.findAll().stream()
-                    .filter(s -> s.getFullName() != null && s.getFullName().trim().equalsIgnoreCase(uFull)
-                            && ((s.getEmail() == null || s.getEmail().isBlank()) || (!finalEmail.isBlank() && finalEmail.equalsIgnoreCase(s.getEmail().trim()))))
-                    .findFirst()
+        if (student == null && user != null && user.getFullName() != null && !user.getFullName().isBlank() && !finalEmail.isBlank()) {
+            student = studentRepository.findFirstByFullNameIgnoreCaseAndEmailIgnoreCase(user.getFullName().trim(), finalEmail)
                     .orElse(null);
         }
 
@@ -604,8 +624,18 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     }
 
     @Override
+    @Cacheable(cacheNames = "students", key = "'all'")
     public List<StudentDto> getAllStudents() {
         return studentRepository.findAll().stream().map(this::mapToStudentDto).collect(Collectors.toList());
+    }
+
+    @Override
+    public List<StudentDto> getAllStudents(Integer page, Integer size) {
+        if (page != null && size != null && page >= 0 && size > 0) {
+            return studentRepository.findAll(PageRequest.of(page, Math.min(size, 200)))
+                    .getContent().stream().map(this::mapToStudentDto).collect(Collectors.toList());
+        }
+        return getAllStudents();
     }
 
     @Override
@@ -652,7 +682,9 @@ public class HostelManagementServiceImpl implements HostelManagementService {
                 .studentsManaged(dto.getStudentsManaged() != null ? dto.getStudentsManaged() : 0)
                 .build();
 
-        return mapToWardenDto(wardenRepository.save(warden));
+        Warden saved = wardenRepository.save(warden);
+        evictCaches("wardens", "staffDashboard");
+        return mapToWardenDto(saved);
     }
 
     @Override
@@ -698,7 +730,9 @@ public class HostelManagementServiceImpl implements HostelManagementService {
             userRepository.save(wardenUser);
         }
 
-        return mapToWardenDto(wardenRepository.save(warden));
+        Warden saved = wardenRepository.save(warden);
+        evictCaches("wardens", "staffDashboard");
+        return mapToWardenDto(saved);
     }
 
     @Override
@@ -712,6 +746,7 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         } else if (wardenRepository.existsById(id)) {
             wardenRepository.deleteById(id);
         }
+        evictCaches("wardens", "staffDashboard");
     }
 
     @Override
@@ -725,13 +760,21 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     }
 
     @Override
+    @Cacheable(cacheNames = "wardens", key = "'all'")
     public List<WardenDto> getAllWardens() {
         List<Warden> wardens = wardenRepository.findAll();
         if (wardens.isEmpty()) {
             return Collections.emptyList();
         }
-        List<Student> allStudents = studentRepository.findAll();
-        return wardens.stream().map(w -> mapToWardenDto(w, allStudents)).collect(Collectors.toList());
+        List<Student> projectedStudents;
+        if (mongoTemplate != null) {
+            Query q = new Query();
+            q.fields().include("hostelBlock");
+            projectedStudents = mongoTemplate.find(q, Student.class);
+        } else {
+            projectedStudents = studentRepository.findAll();
+        }
+        return wardens.stream().map(w -> mapToWardenDto(w, projectedStudents)).collect(Collectors.toList());
     }
 
     // --- ADMINS ---
@@ -810,7 +853,9 @@ public class HostelManagementServiceImpl implements HostelManagementService {
                 .status(dto.getStatus() != null ? dto.getStatus() : "AVAILABLE")
                 .build();
 
-        return mapToRoomDto(roomRepository.save(room));
+        Room saved = roomRepository.save(room);
+        evictCaches("rooms", "staffDashboard");
+        return mapToRoomDto(saved);
     }
 
     @Override
@@ -822,7 +867,9 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         if (dto.getOccupiedBeds() != null) room.setOccupiedBeds(dto.getOccupiedBeds());
         if (dto.getStatus() != null) room.setStatus(dto.getStatus());
 
-        return mapToRoomDto(roomRepository.save(room));
+        Room saved = roomRepository.save(room);
+        evictCaches("rooms", "staffDashboard");
+        return mapToRoomDto(saved);
     }
 
     @Override
@@ -831,6 +878,7 @@ public class HostelManagementServiceImpl implements HostelManagementService {
             throw new ResourceNotFoundException("Room not found with id: " + id);
         }
         roomRepository.deleteById(String.valueOf(id));
+        evictCaches("rooms", "staffDashboard");
     }
 
     @Override
@@ -840,13 +888,22 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     }
 
     @Override
+    @Cacheable(cacheNames = "rooms", key = "'all'")
     public List<RoomDto> getAllRooms() {
         List<Room> rooms = roomRepository.findAll();
         if (rooms.isEmpty()) {
             return Collections.emptyList();
         }
+        List<Student> projectedStudents;
+        if (mongoTemplate != null) {
+            Query q = new Query();
+            q.fields().include("roomNumber").include("status");
+            projectedStudents = mongoTemplate.find(q, Student.class);
+        } else {
+            projectedStudents = studentRepository.findAll();
+        }
         Map<String, Integer> occupancyByRoom = new HashMap<>();
-        for (Student s : studentRepository.findAll()) {
+        for (Student s : projectedStudents) {
             if (s.getRoomNumber() != null && !s.getRoomNumber().isBlank() && !"INACTIVE".equalsIgnoreCase(s.getStatus())) {
                 occupancyByRoom.merge(s.getRoomNumber().trim().toUpperCase(), 1, Integer::sum);
             }
@@ -930,11 +987,11 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         }
 
         if (existing == null) {
-            List<Attendance> matchingList = attendanceRepository.findAll().stream()
-                    .filter(a -> a.getAttendanceDate() != null && a.getAttendanceDate().equals(date) &&
-                            ((studentIdStr != null && studentIdStr.equals(a.getStudentId())) ||
+            List<Attendance> dateRecords = attendanceRepository.findByAttendanceDate(date);
+            List<Attendance> matchingList = dateRecords.stream()
+                    .filter(a -> (studentIdStr != null && studentIdStr.equals(a.getStudentId())) ||
                              (dto.getRollNumber() != null && dto.getRollNumber().equalsIgnoreCase(a.getRollNumber())) ||
-                             (dto.getStudentName() != null && dto.getStudentName().equalsIgnoreCase(a.getStudentName()))))
+                             (dto.getStudentName() != null && dto.getStudentName().equalsIgnoreCase(a.getStudentName())))
                     .collect(Collectors.toList());
 
             if (!matchingList.isEmpty()) {
@@ -953,8 +1010,10 @@ public class HostelManagementServiceImpl implements HostelManagementService {
             if (dto.getStudentName() != null) existing.setStudentName(dto.getStudentName());
             if (dto.getRoomNumber() != null) existing.setRoomNumber(dto.getRoomNumber());
             if (dto.getRollNumber() != null) existing.setRollNumber(dto.getRollNumber());
+            AttendanceDto updated = mapToAttendanceDto(attendanceRepository.save(existing));
+            evictCaches("staffDashboard", "studentDashboard");
             log.info("Updated existing attendance document for {} on {}: status={}", existing.getStudentName(), date, dto.getStatus());
-            return mapToAttendanceDto(attendanceRepository.save(existing));
+            return updated;
         }
 
         Student student = studentIdStr != null ? studentRepository.findById(studentIdStr).orElse(null) : null;
@@ -969,8 +1028,10 @@ public class HostelManagementServiceImpl implements HostelManagementService {
                 .remarks(dto.getRemarks())
                 .build();
 
+        AttendanceDto created = mapToAttendanceDto(attendanceRepository.save(attendance));
+        evictCaches("staffDashboard", "studentDashboard");
         log.info("Created new attendance document for {} on {}: status={}", attendance.getStudentName(), date, dto.getStatus());
-        return mapToAttendanceDto(attendanceRepository.save(attendance));
+        return created;
     }
 
     @Override
@@ -1120,7 +1181,9 @@ public class HostelManagementServiceImpl implements HostelManagementService {
                 .createdAt(LocalDateTime.now())
                 .build();
 
-        return mapToComplaintDto(complaintRepository.save(complaint));
+        ComplaintDto saved = mapToComplaintDto(complaintRepository.save(complaint));
+        evictCaches("staffDashboard", "studentDashboard");
+        return saved;
     }
 
     @Override
@@ -1133,7 +1196,9 @@ public class HostelManagementServiceImpl implements HostelManagementService {
 
         complaint.setStatus(status != null ? status.toUpperCase() : "OPEN");
         complaint.setUpdatedAt(LocalDateTime.now());
-        return mapToComplaintDto(complaintRepository.save(complaint));
+        ComplaintDto saved = mapToComplaintDto(complaintRepository.save(complaint));
+        evictCaches("staffDashboard", "studentDashboard");
+        return saved;
     }
 
     @Override
@@ -1204,7 +1269,23 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         if (isStudentOnly(auth)) {
             return getComplaintsForAuthenticatedStudent(auth.getName());
         }
-        return complaintRepository.findAll().stream().map(this::mapToComplaintDto).collect(Collectors.toList());
+        List<Complaint> list = mongoTemplate != null
+                ? mongoTemplate.find(new Query().with(Sort.by(Sort.Direction.DESC, "createdAt")), Complaint.class)
+                : complaintRepository.findAll();
+        return list.stream().map(this::mapToComplaintDto).collect(Collectors.toList());
+    }
+
+    @Override
+    public List<ComplaintDto> getAllComplaints(Integer page, Integer size) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (isStudentOnly(auth)) {
+            return getComplaintsForAuthenticatedStudent(auth.getName());
+        }
+        if (page != null && size != null && page >= 0 && size > 0) {
+            return complaintRepository.findAllByOrderByCreatedAtDesc(PageRequest.of(page, Math.min(size, 200)))
+                    .stream().map(this::mapToComplaintDto).collect(Collectors.toList());
+        }
+        return getAllComplaints();
     }
 
     // --- FEEDBACK ---
@@ -1297,6 +1378,7 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         }
 
         Visitor saved = visitorRepository.save(visitor);
+        evictCaches("staffDashboard", "studentDashboard", "notifications");
 
         // Auto-create Warden Notification asynchronously so student submit responds immediately
         CompletableFuture.runAsync(() -> {
@@ -1526,7 +1608,9 @@ public class HostelManagementServiceImpl implements HostelManagementService {
                 .createdAt(LocalDateTime.now())
                 .build();
 
-        return mapToLeaveRequestDto(leaveRequestRepository.save(leaveRequest));
+        LeaveRequestDto saved = mapToLeaveRequestDto(leaveRequestRepository.save(leaveRequest));
+        evictCaches("staffDashboard", "studentDashboard");
+        return saved;
     }
 
     @Override
@@ -1540,7 +1624,9 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         leaveRequest.setStatus(status != null ? status.toUpperCase() : "PENDING");
         leaveRequest.setWardenRemarks(remarks);
         leaveRequest.setReviewedAt(LocalDateTime.now());
-        return mapToLeaveRequestDto(leaveRequestRepository.save(leaveRequest));
+        LeaveRequestDto saved = mapToLeaveRequestDto(leaveRequestRepository.save(leaveRequest));
+        evictCaches("staffDashboard", "studentDashboard");
+        return saved;
     }
 
     @Override
@@ -1586,9 +1672,25 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         if (isStudentOnly(auth)) {
             return getLeaveRequestsForAuthenticatedStudent(auth.getName());
         }
-        return leaveRequestRepository.findAll().stream()
+        List<LeaveRequest> list = mongoTemplate != null
+                ? mongoTemplate.find(new Query().with(Sort.by(Sort.Direction.DESC, "createdAt")), LeaveRequest.class)
+                : leaveRequestRepository.findAll();
+        return list.stream()
                 .map(this::mapToLeaveRequestDto)
                 .collect(Collectors.toList());
+    }
+
+    @Override
+    public List<LeaveRequestDto> getAllLeaveRequests(Integer page, Integer size) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (isStudentOnly(auth)) {
+            return getLeaveRequestsForAuthenticatedStudent(auth.getName());
+        }
+        if (page != null && size != null && page >= 0 && size > 0) {
+            return leaveRequestRepository.findAllByOrderByCreatedAtDesc(PageRequest.of(page, Math.min(size, 200)))
+                    .stream().map(this::mapToLeaveRequestDto).collect(Collectors.toList());
+        }
+        return getAllLeaveRequests();
     }
 
     // --- MESS MANAGEMENT ---
@@ -1625,10 +1727,14 @@ public class HostelManagementServiceImpl implements HostelManagementService {
                     try { messMenuRepository.delete(existingList.get(i)); } catch (Exception e) { log.warn("Failed to delete duplicate MessMenu", e); }
                 }
             }
-            return messMenuRepository.save(existing);
+            MessMenu saved = messMenuRepository.save(existing);
+            evictCaches("messMenus");
+            return saved;
         }
 
-        return messMenuRepository.save(messMenu);
+        MessMenu saved = messMenuRepository.save(messMenu);
+        evictCaches("messMenus");
+        return saved;
     }
 
     @Override
@@ -1638,6 +1744,7 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     }
 
     @Override
+    @Cacheable(cacheNames = "messMenus", key = "'all'")
     public List<MessMenu> getAllMessMenus() {
         List<MessMenu> all = messMenuRepository.findAll();
         List<String> days = List.of("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday");
@@ -1849,7 +1956,9 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         if (notification.getForRole() == null || notification.getForRole().isBlank()) {
             notification.setForRole("all");
         }
-        return notificationRepository.save(notification);
+        Notification saved = notificationRepository.save(notification);
+        evictCaches("notifications");
+        return saved;
     }
 
     @Override
@@ -1858,6 +1967,7 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     }
 
     @Override
+    @Cacheable(cacheNames = "notifications", key = "'all'")
     public List<Notification> getAllNotifications() {
         List<Notification> sorted = notificationRepository.findAllByOrderByCreatedAtDesc();
         if (sorted != null && !sorted.isEmpty()) {
@@ -1881,6 +1991,7 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         if (notification != null) {
             notification.setRead(true);
             notificationRepository.save(notification);
+            evictCaches("notifications");
         }
     }
 
@@ -1888,16 +1999,19 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     public void deleteNotification(String id) {
         if (notificationRepository.existsById(id)) {
             notificationRepository.deleteById(id);
+            evictCaches("notifications");
         }
     }
 
     @Override
     public void deleteAllNotifications() {
         notificationRepository.deleteAll();
+        evictCaches("notifications");
     }
 
     // --- DASHBOARDS ---
     @Override
+    @Cacheable(cacheNames = "studentDashboard", key = "#username != null ? #username.trim().toLowerCase() : 'anon'")
     public DashboardMetricsDto getStudentDashboard(String username) {
         long pendingComplaints = 0L;
         long pendingLeaves = 0L;
@@ -1969,29 +2083,61 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     private DashboardMetricsDto buildStaffDashboardMetrics() {
         CompletableFuture<Long> studentCountFuture = CompletableFuture.supplyAsync(studentRepository::count);
         CompletableFuture<Long> wardenCountFuture = CompletableFuture.supplyAsync(wardenRepository::count);
-        CompletableFuture<List<Room>> roomsFuture = CompletableFuture.supplyAsync(roomRepository::findAll);
-        CompletableFuture<Long> complaintsFuture = CompletableFuture.supplyAsync(() ->
-                complaintRepository.findAll().stream()
-                        .filter(c -> c.getStatus() != null && !"RESOLVED".equalsIgnoreCase(c.getStatus())).count());
-        CompletableFuture<Long> leavesFuture = CompletableFuture.supplyAsync(() ->
-                (long) leaveRequestRepository.findByStatus("PENDING").size());
+        CompletableFuture<List<Room>> roomsFuture = CompletableFuture.supplyAsync(() -> {
+            if (mongoTemplate != null) {
+                Query q = new Query();
+                q.fields().include("status").include("capacity").include("occupiedBeds");
+                return mongoTemplate.find(q, Room.class);
+            }
+            return roomRepository.findAll();
+        });
+        CompletableFuture<Long> complaintsFuture = CompletableFuture.supplyAsync(() -> {
+            if (mongoTemplate != null) {
+                return mongoTemplate.count(new Query(Criteria.where("status").ne("RESOLVED")), Complaint.class);
+            }
+            return complaintRepository.findAll().stream()
+                    .filter(c -> c.getStatus() != null && !"RESOLVED".equalsIgnoreCase(c.getStatus())).count();
+        });
+        CompletableFuture<Long> leavesFuture = CompletableFuture.supplyAsync(() -> {
+            if (mongoTemplate != null) {
+                return mongoTemplate.count(new Query(Criteria.where("status").is("PENDING")), LeaveRequest.class);
+            }
+            return (long) leaveRequestRepository.findByStatus("PENDING").size();
+        });
         CompletableFuture<Long> visitorsFuture = CompletableFuture.supplyAsync(() -> {
             long count = visitorLogRepository.count();
             if (count == 0) {
-                count = visitorRepository.findAll().stream()
-                        .filter(v -> v.getStatus() != null && ("PENDING".equalsIgnoreCase(v.getStatus())
-                                || "APPROVED".equalsIgnoreCase(v.getStatus())
-                                || "ACTIVE".equalsIgnoreCase(v.getStatus())
-                                || "CHECKED_IN".equalsIgnoreCase(v.getStatus())))
-                        .count();
+                if (mongoTemplate != null) {
+                    count = mongoTemplate.count(
+                            new Query(Criteria.where("status").in("PENDING", "APPROVED", "ACTIVE", "CHECKED_IN", "pending", "approved", "active", "checked_in")),
+                            Visitor.class);
+                } else {
+                    count = visitorRepository.findAll().stream()
+                            .filter(v -> v.getStatus() != null && ("PENDING".equalsIgnoreCase(v.getStatus())
+                                    || "APPROVED".equalsIgnoreCase(v.getStatus())
+                                    || "ACTIVE".equalsIgnoreCase(v.getStatus())
+                                    || "CHECKED_IN".equalsIgnoreCase(v.getStatus())))
+                            .count();
+                }
             }
             return count;
         });
-        CompletableFuture<List<Attendance>> attendanceFuture = CompletableFuture.supplyAsync(attendanceRepository::findAll);
+        CompletableFuture<Double> attendanceRateFuture = CompletableFuture.supplyAsync(() -> {
+            if (mongoTemplate != null) {
+                long total = mongoTemplate.count(new Query(), Attendance.class);
+                if (total == 0) return 100.0;
+                long present = mongoTemplate.count(new Query(Criteria.where("status").regex("^present$", "i")), Attendance.class);
+                return (double) Math.round(((double) present / total) * 100.0);
+            }
+            List<Attendance> allAtt = attendanceRepository.findAll();
+            if (allAtt.isEmpty()) return 100.0;
+            long presentCount = allAtt.stream().filter(a -> "PRESENT".equalsIgnoreCase(a.getStatus())).count();
+            return (double) Math.round(((double) presentCount / allAtt.size()) * 100.0);
+        });
 
         CompletableFuture.allOf(
                 studentCountFuture, wardenCountFuture, roomsFuture,
-                complaintsFuture, leavesFuture, visitorsFuture, attendanceFuture
+                complaintsFuture, leavesFuture, visitorsFuture, attendanceRateFuture
         ).join();
 
         List<Room> allRooms = roomsFuture.join();
@@ -2005,13 +2151,6 @@ public class HostelManagementServiceImpl implements HostelManagementService {
                     return Math.max(0, cap - occ);
                 }).sum();
 
-        List<Attendance> allAtt = attendanceFuture.join();
-        double todayAttendanceRate = 100.0;
-        if (!allAtt.isEmpty()) {
-            long presentCount = allAtt.stream().filter(a -> "PRESENT".equalsIgnoreCase(a.getStatus())).count();
-            todayAttendanceRate = Math.round(((double) presentCount / allAtt.size()) * 100.0);
-        }
-
         return DashboardMetricsDto.builder()
                 .totalStudents(studentCountFuture.join())
                 .totalWardens(wardenCountFuture.join())
@@ -2021,16 +2160,18 @@ public class HostelManagementServiceImpl implements HostelManagementService {
                 .pendingComplaints(complaintsFuture.join())
                 .pendingLeaveRequests(leavesFuture.join())
                 .activeVisitors(visitorsFuture.join())
-                .todayAttendanceRate(todayAttendanceRate)
+                .todayAttendanceRate(attendanceRateFuture.join())
                 .build();
     }
 
     @Override
+    @Cacheable(cacheNames = "staffDashboard", key = "'global'")
     public DashboardMetricsDto getWardenDashboard(String username) {
         return buildStaffDashboardMetrics();
     }
 
     @Override
+    @Cacheable(cacheNames = "staffDashboard", key = "'global'")
     public DashboardMetricsDto getAdminDashboard(String username) {
         return buildStaffDashboardMetrics();
     }
@@ -2258,13 +2399,16 @@ public class HostelManagementServiceImpl implements HostelManagementService {
 
     // --- HOSTEL BLOCKS ---
     @Override
+    @Cacheable(cacheNames = "hostelBlocks", key = "'all'")
     public List<HostelBlock> getAllHostelBlocks() {
         return hostelBlockRepository.findAll();
     }
 
     @Override
     public HostelBlock createHostelBlock(HostelBlock block) {
-        return hostelBlockRepository.save(block);
+        HostelBlock saved = hostelBlockRepository.save(block);
+        evictCaches("hostelBlocks", "staffDashboard");
+        return saved;
     }
 
     @Override
@@ -2284,7 +2428,9 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         if (block.getOccupied() != null) existing.setOccupied(block.getOccupied());
         if (block.getStudents() != null) existing.setStudents(block.getStudents());
         if (block.getWarden() != null) existing.setWarden(block.getWarden());
-        return hostelBlockRepository.save(existing);
+        HostelBlock saved = hostelBlockRepository.save(existing);
+        evictCaches("hostelBlocks", "staffDashboard");
+        return saved;
     }
 
     @Override
@@ -2298,6 +2444,7 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         } else if (hostelBlockRepository.existsById(id)) {
             hostelBlockRepository.deleteById(id);
         }
+        evictCaches("hostelBlocks", "staffDashboard");
     }
 
     @Override

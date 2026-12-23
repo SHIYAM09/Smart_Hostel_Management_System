@@ -2,6 +2,9 @@ package com.hostel.authz.entity;
 
 import lombok.*;
 import org.springframework.data.annotation.Id;
+import org.springframework.data.mongodb.core.index.CompoundIndex;
+import org.springframework.data.mongodb.core.index.CompoundIndexes;
+import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.LocalDate;
@@ -11,6 +14,9 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
+@CompoundIndexes({
+    @CompoundIndex(name = "visitorlog_student_date_idx", def = "{'studentId': 1, 'logDate': -1}")
+})
 @Document(collection = "visitor_logs")
 public class VisitorLog {
 

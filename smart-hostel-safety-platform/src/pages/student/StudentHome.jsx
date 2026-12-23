@@ -1,5 +1,5 @@
 
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import {
   Bell,
   CalendarCheck,
@@ -62,21 +62,27 @@ export default function StudentHome({ onNav }) {
   }, [refreshDashboard, refreshAttendance, refreshMessMenu]);
 
   const { userName } = useAuth();
-  const activeUser = (() => { try { return JSON.parse(localStorage.getItem("user")) || {}; } catch { return {}; } })();
+  const activeUser = useMemo(() => { try { return JSON.parse(localStorage.getItem("user")) || {}; } catch { return {}; } }, [dashboardMetrics]);
   const displayUsername = getSanitizedUsername(activeUser.username || activeUser.fullName ? activeUser : userName);
   const formattedWelcomeName = String(displayUsername || "USER").toUpperCase();
 
-  const pct = attendance && attendance.length > 0
-    ? Math.round((attendance.filter((r) => String(r.status).toLowerCase() === "present").length / attendance.length) * 100)
-    : (dashboardMetrics?.todayAttendanceRate ?? 0);
+  const pct = useMemo(() => (
+    attendance && attendance.length > 0
+      ? Math.round((attendance.filter((r) => String(r.status).toLowerCase() === "present").length / attendance.length) * 100)
+      : (dashboardMetrics?.todayAttendanceRate ?? 0)
+  ), [attendance, dashboardMetrics]);
 
-  const openComplaintsCount = dashboardMetrics?.pendingComplaints !== undefined
-    ? dashboardMetrics.pendingComplaints
-    : complaints.filter((c) => String(c.status).toLowerCase() !== "resolved").length;
+  const openComplaintsCount = useMemo(() => (
+    dashboardMetrics?.pendingComplaints !== undefined
+      ? dashboardMetrics.pendingComplaints
+      : complaints.filter((c) => String(c.status).toLowerCase() !== "resolved").length
+  ), [dashboardMetrics, complaints]);
 
-  const pendingLeaveCount = dashboardMetrics?.pendingLeaveRequests !== undefined
-    ? dashboardMetrics.pendingLeaveRequests
-    : leaveRequests.filter((l) => String(l.status).toLowerCase() === "pending").length;
+  const pendingLeaveCount = useMemo(() => (
+    dashboardMetrics?.pendingLeaveRequests !== undefined
+      ? dashboardMetrics.pendingLeaveRequests
+      : leaveRequests.filter((l) => String(l.status).toLowerCase() === "pending").length
+  ), [dashboardMetrics, leaveRequests]);
 
   return (
     <div className="space-y-5">

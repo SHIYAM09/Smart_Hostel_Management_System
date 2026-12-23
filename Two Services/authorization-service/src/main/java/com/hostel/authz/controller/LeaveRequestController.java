@@ -72,12 +72,15 @@ public class LeaveRequestController {
 
     @GetMapping
     @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN', 'STUDENT')")
-    @Operation(summary = "Get All Leave Requests", description = "Retrieves all student leave applications.")
-    public ResponseEntity<ApiResponse<List<LeaveRequestDto>>> getAllLeaveRequests(Authentication authentication) {
+    @Operation(summary = "Get All Leave Requests", description = "Retrieves student leave applications (supports optional page and size query params).")
+    public ResponseEntity<ApiResponse<List<LeaveRequestDto>>> getAllLeaveRequests(
+            Authentication authentication,
+            @RequestParam(value = "page", required = false) Integer page,
+            @RequestParam(value = "size", required = false) Integer size) {
         if (authentication != null && isStudentOnly(authentication)) {
             return ResponseEntity.ok(ApiResponse.success("Leave requests retrieved", hostelService.getLeaveRequestsForAuthenticatedStudent(authentication.getName())));
         }
-        return ResponseEntity.ok(ApiResponse.success("All leave requests retrieved", hostelService.getAllLeaveRequests()));
+        return ResponseEntity.ok(ApiResponse.success("All leave requests retrieved", hostelService.getAllLeaveRequests(page, size)));
     }
 
     private boolean isStudentOnly(Authentication authentication) {

@@ -1,10 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { clearInflightRequests } from "../services/api";
 import { studentService } from "../services/studentService";
 import { wardenService } from "../services/wardenService";
 import { adminService } from "../services/adminService";
 import { getIndianDateStr, getIndianTimeStr } from "../utils/dateUtils";
 
 const HostelContext = createContext(null);
+const ToastContext = createContext(null);
 
 let toastId = 0;
 
@@ -116,6 +118,7 @@ export function HostelProvider({ children }) {
   }, []);
 
   const resetSessionState = useCallback(() => {
+    clearInflightRequests();
     inflightRef.current = {};
     lastFetchedRef.current = {};
     setComplaints([]);
@@ -629,31 +632,24 @@ export function HostelProvider({ children }) {
     setLoading(false);
   }, [refreshNotifications, refreshDashboard]);
 
-  // Background role-aware prefetching so tab switches and dashboards respond instantaneously
+  // Staggered background role-aware prefetching so essential dashboard metrics load first without contention
   const prefetchRoleData = useCallback(() => {
     const token = localStorage.getItem("token");
     if (!token) return;
     const role = getUserRole();
-    const timer = setTimeout(() => {
+    let wave2Timer = null;
+    const wave1Timer = setTimeout(() => {
       if (!localStorage.getItem("token")) return;
       if (role === "student") {
         Promise.allSettled([
           refreshComplaints(),
           refreshLeaveRequests(),
-          refreshVisitors(),
-          refreshMess(),
-          refreshNotifications(),
         ]);
       } else if (role === "warden") {
         Promise.allSettled([
           refreshStudents(),
           refreshRooms(),
           refreshAttendance(),
-          refreshComplaints(),
-          refreshLeaveRequests(),
-          refreshVisitors(),
-          refreshMess(),
-          refreshNotifications(),
         ]);
       } else if (role === "admin") {
         Promise.allSettled([
@@ -661,15 +657,43 @@ export function HostelProvider({ children }) {
           refreshWardens(),
           refreshHostelBlocks(),
           refreshRooms(),
-          refreshComplaints(),
-          refreshLeaveRequests(),
-          refreshVisitors(),
-          refreshNotifications(),
-          refreshMess(),
         ]);
       }
-    }, 80);
-    return () => clearTimeout(timer);
+
+      const scheduleSecondary = () => {
+        if (!localStorage.getItem("token")) return;
+        if (role === "student") {
+          Promise.allSettled([
+            refreshVisitors(),
+            refreshMess(),
+            refreshNotifications(),
+          ]);
+        } else if (role === "warden") {
+          Promise.allSettled([
+            refreshComplaints(),
+            refreshLeaveRequests(),
+            refreshVisitors(),
+            refreshMess(),
+            refreshNotifications(),
+          ]);
+        } else if (role === "admin") {
+          Promise.allSettled([
+            refreshComplaints(),
+            refreshLeaveRequests(),
+            refreshVisitors(),
+            refreshNotifications(),
+            refreshMess(),
+          ]);
+        }
+      };
+
+      wave2Timer = setTimeout(scheduleSecondary, 1400);
+    }, 250);
+
+    return () => {
+      clearTimeout(wave1Timer);
+      if (wave2Timer) clearTimeout(wave2Timer);
+    };
   }, [
     refreshAttendance,
     refreshComplaints,
@@ -1597,10 +1621,15 @@ export function HostelProvider({ children }) {
     }
   }, [showToast]);
 
+  const toastValue = useMemo(
+    () => ({ toasts, showToast, removeToast }),
+    [toasts, showToast, removeToast]
+  );
+
   const value = useMemo(
     () => ({
       complaints, leaveRequests, attendance, visitors, notifications, messFeedback,
-      students, wardens, rooms, resources, utilityData, messData, dashboardMetrics, toasts, loading, weeklyMessMenu, averageMessRatings, hostelBlocks,
+      students, wardens, rooms, resources, utilityData, messData, dashboardMetrics, loading, weeklyMessMenu, averageMessRatings, hostelBlocks,
       refreshData, refreshAISafetyData, refreshComplaints, refreshLeaveRequests, refreshRooms, refreshStudents, refreshWardens, refreshVisitors,
       refreshAttendance, refreshMess, refreshMessMenu, refreshNotifications, refreshDashboard, refreshResources, refreshUtilities, refreshHostelBlocks,
       setComplaints, setLeaveRequests, setStudents, setWardens, setNotifications, setMessFeedback,
@@ -1612,7 +1641,7 @@ export function HostelProvider({ children }) {
     }),
     [
       complaints, leaveRequests, attendance, visitors, notifications, messFeedback,
-      students, wardens, rooms, resources, utilityData, messData, dashboardMetrics, toasts, loading, weeklyMessMenu, averageMessRatings, hostelBlocks,
+      students, wardens, rooms, resources, utilityData, messData, dashboardMetrics, loading, weeklyMessMenu, averageMessRatings, hostelBlocks,
       refreshData, refreshAISafetyData, refreshComplaints, refreshLeaveRequests, refreshRooms, refreshStudents, refreshWardens, refreshVisitors,
       refreshAttendance, refreshMess, refreshMessMenu, refreshNotifications, refreshDashboard, refreshResources, refreshUtilities, refreshHostelBlocks,
       showToast, removeToast, addComplaint, updateComplaint, submitComplaintFeedback,
@@ -1623,7 +1652,17 @@ export function HostelProvider({ children }) {
     ]
   );
 
-  return <HostelContext.Provider value={value}>{children}</HostelContext.Provider>;
+  return (
+    <ToastContext.Provider value={toastValue}>
+      <HostelContext.Provider value={value}>{children}</HostelContext.Provider>
+    </ToastContext.Provider>
+  );
+}
+
+export function useToast() {
+  const ctx = useContext(ToastContext);
+  if (!ctx) throw new Error("useToast must be used within HostelProvider");
+  return ctx;
 }
 
 export function useHostel() {

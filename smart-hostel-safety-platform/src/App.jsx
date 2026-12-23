@@ -2,11 +2,11 @@ import { useState, useEffect, lazy, Suspense } from "react";
 
 import { useAuth } from "./hooks/useAuth";
 import { useHostel } from "./context/HostelContext";
-import { authService } from "./services/api";
 
 import { Sidebar } from "./layouts/Sidebar";
 import { Topbar } from "./layouts/Topbar";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
+import { SkeletonCard, SkeletonStats } from "./components/common/Skeleton";
 
 import Login from "./pages/auth/Login";
 import Register from "./pages/auth/Register";
@@ -42,25 +42,22 @@ const VisitorRequest = lazy(() => import("./pages/student/VisitorRequest"));
 const StudentProfile = lazy(() => import("./pages/student/StudentProfile"));
 
 const SharedNotifications = lazy(() => import("./pages/shared/SharedNotifications"));
-
-import { HostelAssistantWidget } from "./components/ai/HostelAssistantWidget";
+const HostelAssistantWidget = lazy(() => import("./components/ai/HostelAssistantWidget").then((m) => ({ default: m.HostelAssistantWidget })));
 
 import { ADMIN_NAV, WARDEN_NAV, STUDENT_NAV, ADMIN_TITLES, WARDEN_TITLES, STUDENT_TITLES } from "./routes/navigation";
 import { getSanitizedUsername } from "./utils/userUtils";
 
 import "./styles/appAnimations.css";
 
-// Page transition wrapper component
+// Page transition wrapper component with non-blocking skeleton placeholder
 function PageTransition({ children }) {
   return (
     <ErrorBoundary>
       <Suspense
         fallback={
-          <div className="flex items-center justify-center p-12 min-h-[300px]">
-            <div className="flex flex-col items-center gap-3">
-              <span className="w-8 h-8 border-3 border-blue-600/30 border-t-blue-600 rounded-full animate-spin" />
-              <span className="text-xs font-semibold text-gray-500">Loading module...</span>
-            </div>
+          <div className="space-y-4">
+            <SkeletonStats count={4} />
+            <SkeletonCard />
           </div>
         }
       >
@@ -82,11 +79,7 @@ export default function App() {
   const handleLogin = (r, name, token, refreshToken, userObj) => login(r, name, token, refreshToken, userObj);
   const handleLogout = () => { logout(); setAdminS("dashboard"); setWardenS("dashboard"); setStudentS("home"); };
 
-  // Warm up backend immediately and preload active role's lazy page chunks for instant tab switches
-  useEffect(() => {
-    authService.warmUp();
-  }, []);
-
+  // Preload active role's lazy page chunks in the background for instant tab switches
   useEffect(() => {
     if (!loggedIn) return;
     const timer = setTimeout(() => {
@@ -191,7 +184,9 @@ export default function App() {
           </PageTransition>
         </main>
       </div>
-      <HostelAssistantWidget role={role} userName={userName} />
+      <Suspense fallback={null}>
+        <HostelAssistantWidget role={role} userName={userName} />
+      </Suspense>
     </div>
   );
 }

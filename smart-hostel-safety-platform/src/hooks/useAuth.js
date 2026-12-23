@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { authService } from "../services/api";
+import { authService, clearInflightRequests } from "../services/api";
 import { getSanitizedUsername } from "../utils/userUtils";
 
 export function useAuth() {
@@ -69,7 +69,8 @@ export function useAuth() {
   };
 
   const login = (userRole, name, accessToken, refreshToken = null, userObj = null) => {
-    // Clear any cached data from a previous account before establishing the new session
+    // Clear any cached data and inflight requests from a previous account before establishing the new session
+    clearInflightRequests();
     clearCachedHostelStorage();
 
     const normalizedRole = (userRole || "student").toLowerCase().replace("role_", "");
@@ -96,6 +97,7 @@ export function useAuth() {
   };
 
   const logout = async () => {
+    clearInflightRequests();
     localStorage.removeItem("token");
     localStorage.removeItem("refreshToken");
     localStorage.removeItem("user");

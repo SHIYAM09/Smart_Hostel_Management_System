@@ -1,6 +1,6 @@
 import { CheckCircle, AlertCircle, XCircle, Info, X } from "lucide-react";
 import { cls } from "../../utils/classNames";
-import { useHostel } from "../../context/HostelContext";
+import { useToast } from "../../context/HostelContext";
 import { useEffect, useState } from "react";
 
 const ICONS = { success: CheckCircle, error: XCircle, warning: AlertCircle, info: Info };
@@ -68,7 +68,7 @@ function ToastItem({ toast, onDismiss }) {
 }
 
 export function ToastContainer() {
-  const { toasts, removeToast } = useHostel();
+  const { toasts, removeToast } = useToast();
   if (!toasts.length) return null;
 
   return (

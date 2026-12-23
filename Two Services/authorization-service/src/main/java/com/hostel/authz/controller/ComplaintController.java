@@ -87,12 +87,15 @@ public class ComplaintController {
 
     @GetMapping
     @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN', 'STUDENT')")
-    @Operation(summary = "Get All Complaints", description = "Retrieves all complaints across blocks.")
-    public ResponseEntity<ApiResponse<List<ComplaintDto>>> getAllComplaints(Authentication authentication) {
+    @Operation(summary = "Get All Complaints", description = "Retrieves complaints across blocks (supports optional page and size query params).")
+    public ResponseEntity<ApiResponse<List<ComplaintDto>>> getAllComplaints(
+            Authentication authentication,
+            @RequestParam(value = "page", required = false) Integer page,
+            @RequestParam(value = "size", required = false) Integer size) {
         if (authentication != null && isStudentOnly(authentication)) {
             return ResponseEntity.ok(ApiResponse.success("Complaints retrieved", hostelService.getComplaintsForAuthenticatedStudent(authentication.getName())));
         }
-        return ResponseEntity.ok(ApiResponse.success("All complaints retrieved", hostelService.getAllComplaints()));
+        return ResponseEntity.ok(ApiResponse.success("All complaints retrieved", hostelService.getAllComplaints(page, size)));
     }
 
     private boolean isStudentOnly(Authentication authentication) {

@@ -1,5 +1,3 @@
-import * as XLSX from "xlsx";
-
 const HEADER_MAP = {
   name: ["name", "full name", "student name", "fullname"],
   rollNo: ["roll no", "rollno", "roll number", "roll", "roll no."],
@@ -30,11 +28,12 @@ function mapRow(row) {
 }
 
 /**
- * Parse an Excel workbook buffer into student records.
+ * Parse an Excel workbook buffer into student records (dynamically loads xlsx only on demand).
  * @param {ArrayBuffer} buffer
- * @returns {{ students: object[], errors: string[] }}
+ * @returns {Promise<{ students: object[], errors: string[] }>}
  */
-export function parseStudentsFromExcel(buffer) {
+export async function parseStudentsFromExcel(buffer) {
+  const XLSX = await import("xlsx");
   const workbook = XLSX.read(buffer, { type: "array" });
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   if (!sheet) return { students: [], errors: ["The Excel file has no worksheets."] };

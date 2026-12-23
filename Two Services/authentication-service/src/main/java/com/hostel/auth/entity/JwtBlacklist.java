@@ -10,7 +10,9 @@ import java.time.LocalDateTime;
 @AllArgsConstructor
 @Builder
 @Entity
-@Table(name = "JWT_BLACKLIST")
+@Table(name = "JWT_BLACKLIST", indexes = {
+    @Index(name = "IDX_JWT_BLACKLIST_TOKEN", columnList = "token")
+})
 public class JwtBlacklist {
 
     @Id

@@ -7,7 +7,7 @@ const MAIN_BASE_URL = import.meta.env.VITE_MAIN_API_URL || LIVE_BACKEND_URL;
 
 export const authApi = axios.create({
   baseURL: AUTH_BASE_URL,
-  timeout: 60000,
+  timeout: 25000,
   headers: {
     "Content-Type": "application/json",
   },
@@ -15,11 +15,73 @@ export const authApi = axios.create({
 
 export const mainApi = axios.create({
   baseURL: MAIN_BASE_URL,
-  timeout: 60000,
+  timeout: 20000,
   headers: {
     "Content-Type": "application/json",
   },
 });
+
+// In-flight GET request deduplication keyed by method + url + params + active token tail
+const inflightGetRequests = new Map();
+
+export function clearInflightRequests() {
+  inflightGetRequests.clear();
+}
+
+const wrapGetWithDedup = (instance) => {
+  const originalGet = instance.get.bind(instance);
+  instance.get = (url, config = {}) => {
+    if (config?.signal || config?.dedupe === false) {
+      return originalGet(url, config);
+    }
+    const token = localStorage.getItem("token") || "";
+    const tokenTail = token.slice(-12);
+    const paramKey = config?.params ? JSON.stringify(config.params) : "";
+    const reqKey = `${instance.defaults.baseURL || ""}|${url}|${paramKey}|${tokenTail}`;
+    const existing = inflightGetRequests.get(reqKey);
+    if (existing) {
+      return existing;
+    }
+    const promise = originalGet(url, config).finally(() => {
+      inflightGetRequests.delete(reqKey);
+    });
+    inflightGetRequests.set(reqKey, promise);
+    return promise;
+  };
+};
+
+wrapGetWithDedup(authApi);
+wrapGetWithDedup(mainApi);
+
+// Non-blocking backend availability monitor with exponential backoff
+const healthState = {
+  status: "idle", // idle | waking | online
+  attempt: 0,
+  lastCheckedAt: 0,
+  timerId: null,
+  activeProbe: null,
+};
+const healthListeners = new Set();
+
+const notifyHealthListeners = () => {
+  const snapshot = { status: healthState.status, attempt: healthState.attempt };
+  healthListeners.forEach((cb) => {
+    try { cb(snapshot); } catch {}
+  });
+  window.dispatchEvent(new CustomEvent("backendStatusChanged", { detail: snapshot }));
+};
+
+const markBackendOnline = () => {
+  if (healthState.timerId) {
+    clearTimeout(healthState.timerId);
+    healthState.timerId = null;
+  }
+  const changed = healthState.status !== "online" || healthState.attempt !== 0;
+  healthState.status = "online";
+  healthState.attempt = 0;
+  healthState.lastCheckedAt = Date.now();
+  if (changed) notifyHealthListeners();
+};
 
 // Attach Authorization Bearer token to every request
 const attachAuthToken = (config) => {
@@ -33,14 +95,22 @@ const attachAuthToken = (config) => {
 authApi.interceptors.request.use(attachAuthToken, (error) => Promise.reject(error));
 mainApi.interceptors.request.use(attachAuthToken, (error) => Promise.reject(error));
 
+const handleResponseSuccess = (res) => {
+  markBackendOnline();
+  return res;
+};
+
 // Comprehensive enterprise HTTP error interceptor
 const handleResponseError = (error) => {
   if (error.response) {
+    // Any HTTP response proves the backend is awake and reachable
+    markBackendOnline();
     const { status, data } = error.response;
     const msg = data?.message || data?.error || `HTTP ${status} Error`;
 
     if (status === 401) {
       console.warn(`[Auth 401] ${msg}. Clearing credentials.`);
+      clearInflightRequests();
       localStorage.removeItem("token");
       localStorage.removeItem("refreshToken");
       localStorage.removeItem("user");
@@ -67,24 +137,67 @@ function configUrl(err) {
   return err.config?.url || "unknown endpoint";
 }
 
-authApi.interceptors.response.use((res) => res, handleResponseError);
-mainApi.interceptors.response.use((res) => res, handleResponseError);
+authApi.interceptors.response.use(handleResponseSuccess, handleResponseError);
+mainApi.interceptors.response.use(handleResponseSuccess, handleResponseError);
 
-let warmUpPromise = null;
+const BACKOFF_DELAYS_MS = [1500, 3000, 6000, 12000];
+
+const probeHealthOnce = async () => {
+  if (healthState.activeProbe) return healthState.activeProbe;
+  const baseRoot = AUTH_BASE_URL.replace(/\/api\/v1\/?$/, "");
+  const livenessUrl = `${baseRoot}/actuator/health/liveness`;
+  const fallbackUrl = `${baseRoot}/actuator/health`;
+
+  healthState.activeProbe = axios
+    .get(livenessUrl, { timeout: 6000 })
+    .catch((err) => {
+      if (err.response && err.response.status === 404) {
+        return axios.get(fallbackUrl, { timeout: 6000 });
+      }
+      throw err;
+    })
+    .then(() => {
+      markBackendOnline();
+      return true;
+    })
+    .catch(() => false)
+    .finally(() => {
+      healthState.activeProbe = null;
+    });
+
+  return healthState.activeProbe;
+};
 
 export const authService = {
-  warmUp: () => {
-    if (warmUpPromise) return warmUpPromise;
-    const healthUrl = `${AUTH_BASE_URL.replace(/\/api\/v1\/?$/, "")}/actuator/health`;
-    warmUpPromise = axios
-      .get(healthUrl, { timeout: 60000 })
-      .then(() => true)
-      .catch(() => false)
-      .finally(() => {
-        setTimeout(() => { warmUpPromise = null; }, 30000);
-      });
-    return warmUpPromise;
+  getBackendStatus: () => ({ status: healthState.status, attempt: healthState.attempt }),
+  subscribeBackendStatus: (listener) => {
+    healthListeners.add(listener);
+    listener({ status: healthState.status, attempt: healthState.attempt });
+    return () => healthListeners.delete(listener);
   },
+  startBackendHealthMonitor: () => {
+    if (healthState.status === "online" && Date.now() - healthState.lastCheckedAt < 30000) {
+      return Promise.resolve(true);
+    }
+    if (healthState.timerId) {
+      clearTimeout(healthState.timerId);
+      healthState.timerId = null;
+    }
+
+    const scheduleCheck = async () => {
+      const ok = await probeHealthOnce();
+      if (ok || healthState.status === "online") return true;
+      healthState.attempt += 1;
+      healthState.status = "waking";
+      notifyHealthListeners();
+      const delay = BACKOFF_DELAYS_MS[Math.min(healthState.attempt - 1, BACKOFF_DELAYS_MS.length - 1)];
+      healthState.timerId = setTimeout(scheduleCheck, delay);
+      return false;
+    };
+
+    return scheduleCheck();
+  },
+  warmUp: () => authService.startBackendHealthMonitor(),
   register: async (userData) => {
     const res = await authApi.post("/auth/register", userData);
     return res.data;

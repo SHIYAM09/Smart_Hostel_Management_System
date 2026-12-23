@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -28,7 +28,7 @@ export default function AdminDashboard({ onNav }) {
 
   useEffect(() => {
     refreshDashboard();
-  }, []);
+  }, [refreshDashboard]);
 
   const totalStudentsCount = dashboardMetrics?.totalStudents ?? students.length;
   const totalWardensCount = dashboardMetrics?.totalWardens ?? wardens.length;
@@ -36,14 +36,21 @@ export default function AdminDashboard({ onNav }) {
   const occupiedRoomsCount = dashboardMetrics?.occupiedRooms ?? rooms.filter(r=>r.status==="occupied").length;
   const pendingComplaintsCount = dashboardMetrics?.pendingComplaints ?? complaints.filter(c=>c.status!=="resolved").length;
 
-  const kpis = [
+  const kpis = useMemo(() => [
     { label:"Total Students",  value:totalStudentsCount, sub:`${students.filter(s=>s.status==="active").length || totalStudentsCount} active`, icon:Users, bg:"bg-blue-50 text-blue-600", nav:"all-students" },
     { label:"Active Wardens",  value:wardens.filter(w=>w.status==="active").length || totalWardensCount, sub:`${totalWardensCount} total`, icon:Shield, bg:"bg-violet-50 text-violet-600", nav:"wardens" },
     { label:"Total Rooms",     value:totalRoomsCount, sub:`${occupiedRoomsCount} occupied`, icon:BedDouble, bg:"bg-indigo-50 text-indigo-600", nav:"hostels" },
     { label:"Open Complaints", value:pendingComplaintsCount, sub:"need resolution", icon:MessageSquareWarning, bg:"bg-amber-50 text-amber-600", nav:"complaints" },
     { label:"Safety Alerts",   value:complaints.filter(c=>c.priority==="high" && c.status!=="resolved").length, sub:"high priority", icon:AlertTriangle, bg:"bg-red-50 text-red-600", nav:"reports" },
     { label:"Resource Anomalies", value:resources.filter(r=>r.anomaly).length, sub:"today", icon:Activity, bg:"bg-cyan-50 text-cyan-600", nav:"reports" },
-  ];
+  ], [totalStudentsCount, totalWardensCount, totalRoomsCount, occupiedRoomsCount, pendingComplaintsCount, students, wardens, complaints, resources]);
+
+  const monthlyOverviewData = useMemo(() => [
+    { month: "Jan", students: Math.max(students.length - 15, 0), complaints: Math.max(complaints.length - 2, 0), incidents: 1 },
+    { month: "Feb", students: Math.max(students.length - 10, 0), complaints: Math.max(complaints.length - 1, 0), incidents: 0 },
+    { month: "Mar", students: Math.max(students.length - 5, 0), complaints: Math.max(complaints.length - 3, 0), incidents: 0 },
+    { month: "Apr", students: students.length, complaints: complaints.length, incidents: 0 },
+  ], [students.length, complaints.length]);
 
   const displayBlocks = (hostelBlocks && hostelBlocks.length) ? hostelBlocks.slice(0, 4) : [];
 
@@ -123,12 +130,7 @@ export default function AdminDashboard({ onNav }) {
           </CardHeader>
           <CardBody className="px-0 py-0">
             <ResponsiveContainer width="100%" height={200}>
-              <BarChart data={[
-                { month: "Jan", students: Math.max(students.length - 15, 0), complaints: Math.max(complaints.length - 2, 0), incidents: 1 },
-                { month: "Feb", students: Math.max(students.length - 10, 0), complaints: Math.max(complaints.length - 1, 0), incidents: 0 },
-                { month: "Mar", students: Math.max(students.length - 5, 0), complaints: Math.max(complaints.length - 3, 0), incidents: 0 },
-                { month: "Apr", students: students.length, complaints: complaints.length, incidents: 0 },
-              ]}><CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0"/>
+              <BarChart data={monthlyOverviewData}><CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0"/>
                 <XAxis dataKey="month" tick={{fontSize:12,fill:"#9ca3af"}} axisLine={false} tickLine={false}/>
                 <YAxis tick={{fontSize:12,fill:"#9ca3af"}} axisLine={false} tickLine={false}/>
                 <Tooltip contentStyle={{borderRadius:12,border:"1px solid #e5e7eb",fontSize:14}}/>

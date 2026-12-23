@@ -2,17 +2,22 @@ server:
   port: ${SERVER_PORT:8082}
   compression:
     enabled: true
+    min-response-size: 1024
     mime-types: text/html,text/xml,text/plain,text/css,text/javascript,application/javascript,application/json
 
 spring:
   application:
     name: authorization-service
+  main:
+    banner-mode: off
+  jmx:
+    enabled: false
   jackson:
     time-zone: Asia/Kolkata
   data:
     mongodb:
-      uri: ${SPRING_DATA_MONGODB_URI:mongodb+srv://shiyam:swathi_02@cluster0.sj3qxrt.mongodb.net/smarthostel_authz?retryWrites=true&w=majority&ssl=true}
-      auto-index-creation: true
+      uri: ${SPRING_DATA_MONGODB_URI:mongodb+srv://shiyam:swathi_02@cluster0.sj3qxrt.mongodb.net/smarthostel_authz?retryWrites=true&w=majority&ssl=true&maxPoolSize=30&minPoolSize=5&connectTimeoutMS=5000&socketTimeoutMS=15000&serverSelectionTimeoutMS=5000}
+      auto-index-creation: false
 
 jwt:
   secret: ${JWT_SECRET:404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
@@ -21,10 +26,12 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics,prometheus,env
+        include: health,info,metrics,prometheus
   endpoint:
     health:
       show-details: always
+      probes:
+        enabled: true
 
 springdoc:
   api-docs:

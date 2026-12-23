@@ -29,27 +29,53 @@ public class DatabaseSanitizer implements CommandLineRunner {
     private final StudentRepository studentRepository;
     private final com.hostel.authz.repository.FoodWastageRepository foodWastageRepository;
     private final UserRepository userRepository;
+    private final org.springframework.data.mongodb.core.MongoTemplate mongoTemplate;
 
     public DatabaseSanitizer(RoomRepository roomRepository, 
                              StudentRepository studentRepository, 
                              com.hostel.authz.repository.FoodWastageRepository foodWastageRepository,
-                             @Autowired(required = false) UserRepository userRepository) {
+                             @Autowired(required = false) UserRepository userRepository,
+                             @Autowired(required = false) org.springframework.data.mongodb.core.MongoTemplate mongoTemplate) {
         this.roomRepository = roomRepository;
         this.studentRepository = studentRepository;
         this.foodWastageRepository = foodWastageRepository;
         this.userRepository = userRepository;
+        this.mongoTemplate = mongoTemplate;
     }
 
     @Override
     public void run(String... args) {
-        // Run startup sanitization asynchronously so HTTP endpoints (/login, /actuator/health) respond immediately on cold start
+        // Defer background sanitization slightly so cold-start health checks and initial /login requests face zero DB contention
+        java.util.concurrent.Executor delayed = java.util.concurrent.CompletableFuture.delayedExecutor(3, java.util.concurrent.TimeUnit.SECONDS);
         java.util.concurrent.CompletableFuture.runAsync(() -> {
             try {
                 runSanitization();
+                ensurePerformanceIndexes();
             } catch (Exception e) {
                 log.warn("Async DatabaseSanitizer encountered an error: {}", e.getMessage());
             }
-        });
+        }, delayed);
+    }
+
+    private void ensurePerformanceIndexes() {
+        if (mongoTemplate == null) return;
+        try {
+            mongoTemplate.indexOps(Student.class).ensureIndex(
+                    new org.springframework.data.mongodb.core.index.Index().on("authUserId", org.springframework.data.domain.Sort.Direction.ASC));
+            mongoTemplate.indexOps(com.hostel.authz.entity.Complaint.class).ensureIndex(
+                    new org.springframework.data.mongodb.core.index.Index().on("studentId", org.springframework.data.domain.Sort.Direction.ASC)
+                            .on("status", org.springframework.data.domain.Sort.Direction.ASC)
+                            .on("createdAt", org.springframework.data.domain.Sort.Direction.DESC));
+            mongoTemplate.indexOps(com.hostel.authz.entity.LeaveRequest.class).ensureIndex(
+                    new org.springframework.data.mongodb.core.index.Index().on("studentId", org.springframework.data.domain.Sort.Direction.ASC)
+                            .on("status", org.springframework.data.domain.Sort.Direction.ASC)
+                            .on("createdAt", org.springframework.data.domain.Sort.Direction.DESC));
+            mongoTemplate.indexOps(com.hostel.authz.entity.Visitor.class).ensureIndex(
+                    new org.springframework.data.mongodb.core.index.Index().on("studentId", org.springframework.data.domain.Sort.Direction.ASC)
+                            .on("status", org.springframework.data.domain.Sort.Direction.ASC));
+        } catch (Exception e) {
+            log.debug("Deferred MongoDB index ensure skipped: {}", e.getMessage());
+        }
     }
 
     private void runSanitization() {
@@ -182,6 +208,7 @@ public class DatabaseSanitizer implements CommandLineRunner {
         }
 
         List<Room> rooms = roomRepository.findAll();
+        List<Room> dirtyRooms = new java.util.ArrayList<>();
         for (Room r : rooms) {
             String rm = r.getRoomNumber() != null ? r.getRoomNumber().trim().toUpperCase() : "";
             String targetBlock = resolveBlock(rm, r.getHostelBlock());
@@ -218,9 +245,12 @@ public class DatabaseSanitizer implements CommandLineRunner {
             }
 
             if (needsSave) {
-                roomRepository.save(r);
-                log.info("Sanitized Room {} -> block: {}, occupied: {}, status: {}", rm, targetBlock, occupied, status);
+                dirtyRooms.add(r);
             }
+        }
+        if (!dirtyRooms.isEmpty()) {
+            roomRepository.saveAll(dirtyRooms);
+            log.info("Batch-sanitized {} room records", dirtyRooms.size());
         }
     }
 

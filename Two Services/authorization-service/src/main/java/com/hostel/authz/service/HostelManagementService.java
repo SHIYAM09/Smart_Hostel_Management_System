@@ -17,6 +17,7 @@ public interface HostelManagementService {
     StudentDto getStudentByUsername(String username);
     StudentDto getMyStudentProfile(String username);
     List<StudentDto> getAllStudents();
+    List<StudentDto> getAllStudents(Integer page, Integer size);
     List<StudentDto> searchStudents(String query);
     void assertStudentOwnsIdentifier(String username, String requestedIdentifier);
     boolean isStudentOwnerOfRecord(String username, String recordStudentId);
@@ -65,6 +66,7 @@ public interface HostelManagementService {
     List<ComplaintDto> getComplaintsByStudentId(String studentId);
     List<ComplaintDto> getComplaintsForAuthenticatedStudent(String username);
     List<ComplaintDto> getAllComplaints();
+    List<ComplaintDto> getAllComplaints(Integer page, Integer size);
 
     // Feedback
     Feedback createFeedback(Feedback feedback);
@@ -91,6 +93,7 @@ public interface HostelManagementService {
     List<LeaveRequestDto> getLeaveRequestsByStudentId(String studentId);
     List<LeaveRequestDto> getLeaveRequestsForAuthenticatedStudent(String username);
     List<LeaveRequestDto> getAllLeaveRequests();
+    List<LeaveRequestDto> getAllLeaveRequests(Integer page, Integer size);
 
     // Mess Management
     MessMenu createOrUpdateMessMenu(MessMenu messMenu);

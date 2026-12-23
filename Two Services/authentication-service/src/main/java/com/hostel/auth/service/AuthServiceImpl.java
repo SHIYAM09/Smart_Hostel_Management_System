@@ -12,9 +12,13 @@ import com.hostel.auth.security.DuplicateResourceException;
 import com.hostel.auth.security.ResourceNotFoundException;
 import com.hostel.auth.security.UnauthorizedException;
 import com.hostel.auth.repository.*;
+import com.hostel.auth.security.JwtAuthFilter;
 import com.hostel.auth.security.JwtUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.cache.CacheManager;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -25,6 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.concurrent.Executor;
 import java.util.stream.Collectors;
 
 @Service
@@ -41,6 +46,16 @@ public class AuthServiceImpl implements AuthService {
     private final PasswordEncoder passwordEncoder;
     private final AuthenticationManager authenticationManager;
     private final JwtUtil jwtUtil;
+
+    @Autowired(required = false)
+    @Qualifier("taskExecutor")
+    private Executor taskExecutor;
+
+    @Autowired(required = false)
+    private CacheManager cacheManager;
+
+    @Autowired(required = false)
+    private JwtAuthFilter jwtAuthFilter;
 
     public AuthServiceImpl(UserRepository userRepository,
                            RoleRepository roleRepository,
@@ -132,30 +147,20 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     public AuthResponse login(LoginRequest request, String ipAddress, String userAgent) {
+        long startNs = System.nanoTime();
         try {
+            String identifier = request.getUsernameOrEmail() != null ? request.getUsernameOrEmail().trim() : "";
             Authentication authentication = authenticationManager.authenticate(
-                    new UsernamePasswordAuthenticationToken(request.getUsernameOrEmail(), request.getPassword())
+                    new UsernamePasswordAuthenticationToken(identifier, request.getPassword())
             );
 
-            String identifier = request.getUsernameOrEmail() != null ? request.getUsernameOrEmail().trim() : "";
             User user = userRepository.findByUsername(identifier)
                     .or(() -> userRepository.findByEmail(identifier.toLowerCase(Locale.ROOT)))
-                    .or(() -> userRepository.findByUsernameIgnoreCase(identifier))
-                    .or(() -> userRepository.findByEmailIgnoreCase(identifier))
+                    .or(() -> userRepository.findFirstByUsernameIgnoreCaseOrEmailIgnoreCase(identifier, identifier))
                     .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
             String accessToken = jwtUtil.generateAccessToken(authentication);
             String refreshTokenStr = jwtUtil.generateRefreshToken(user.getUsername());
-
-            userSessionRepository.save(UserSession.builder()
-                    .username(user.getUsername())
-                    .token(accessToken)
-                    .ipAddress(ipAddress)
-                    .userAgent(userAgent)
-                    .loginTime(LocalDateTime.now())
-                    .lastAccessedTime(LocalDateTime.now())
-                    .active(true)
-                    .build());
 
             refreshTokenRepository.save(RefreshToken.builder()
                     .username(user.getUsername())
@@ -164,15 +169,37 @@ public class AuthServiceImpl implements AuthService {
                     .revoked(false)
                     .build());
 
-            loginHistoryRepository.save(LoginHistory.builder()
-                    .username(user.getUsername())
-                    .status("SUCCESS")
-                    .ipAddress(ipAddress)
-                    .userAgent(userAgent)
-                    .timestamp(LocalDateTime.now())
-                    .build());
+            final String resolvedUsername = user.getUsername();
+            Runnable auditTask = () -> {
+                try {
+                    userSessionRepository.save(UserSession.builder()
+                            .username(resolvedUsername)
+                            .token(accessToken)
+                            .ipAddress(ipAddress)
+                            .userAgent(userAgent)
+                            .loginTime(LocalDateTime.now())
+                            .lastAccessedTime(LocalDateTime.now())
+                            .active(true)
+                            .build());
+                    loginHistoryRepository.save(LoginHistory.builder()
+                            .username(resolvedUsername)
+                            .status("SUCCESS")
+                            .ipAddress(ipAddress)
+                            .userAgent(userAgent)
+                            .timestamp(LocalDateTime.now())
+                            .build());
+                } catch (Exception asyncEx) {
+                    log.warn("Async login audit logging failed for {}: {}", resolvedUsername, asyncEx.getMessage());
+                }
+            };
+            if (taskExecutor != null) {
+                taskExecutor.execute(auditTask);
+            } else {
+                auditTask.run();
+            }
 
-            log.info("User logged in successfully: {}", user.getUsername());
+            long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
+            log.info("PERF_LOGIN service=authentication-service user={} durationMs={}", user.getUsername(), durationMs);
 
             return AuthResponse.builder()
                     .accessToken(accessToken)
@@ -184,14 +211,25 @@ public class AuthServiceImpl implements AuthService {
                     .roles(user.getRoles().stream().map(Role::getName).collect(Collectors.toSet()))
                     .build();
         } catch (Exception e) {
-            loginHistoryRepository.save(LoginHistory.builder()
-                    .username(request.getUsernameOrEmail())
-                    .status("FAILED")
-                    .ipAddress(ipAddress)
-                    .userAgent(userAgent)
-                    .failureReason(e.getMessage())
-                    .timestamp(LocalDateTime.now())
-                    .build());
+            Runnable failTask = () -> {
+                try {
+                    loginHistoryRepository.save(LoginHistory.builder()
+                            .username(request.getUsernameOrEmail())
+                            .status("FAILED")
+                            .ipAddress(ipAddress)
+                            .userAgent(userAgent)
+                            .failureReason(e.getMessage())
+                            .timestamp(LocalDateTime.now())
+                            .build());
+                } catch (Exception asyncEx) {
+                    log.warn("Async failed-login audit logging failed: {}", asyncEx.getMessage());
+                }
+            };
+            if (taskExecutor != null) {
+                taskExecutor.execute(failTask);
+            } else {
+                failTask.run();
+            }
             throw new UnauthorizedException("Invalid username or password!");
         }
     }
@@ -204,6 +242,9 @@ public class AuthServiceImpl implements AuthService {
         }
 
         if (token != null) {
+            if (jwtAuthFilter != null) {
+                jwtAuthFilter.evictToken(token);
+            }
             jwtBlacklistRepository.save(JwtBlacklist.builder()
                     .token(token)
                     .username(username)
@@ -213,6 +254,9 @@ public class AuthServiceImpl implements AuthService {
         }
 
         if (username != null) {
+            if (cacheManager != null && cacheManager.getCache("userDetails") != null) {
+                cacheManager.getCache("userDetails").evict(username.trim().toLowerCase(Locale.ROOT));
+            }
             userSessionRepository.findByUsernameAndActiveTrue(username)
                     .forEach(session -> {
                         session.setActive(false);

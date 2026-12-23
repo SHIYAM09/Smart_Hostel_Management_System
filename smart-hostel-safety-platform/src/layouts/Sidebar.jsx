@@ -1,4 +1,5 @@
 // Enhanced collapsible role-based navigation sidebar (Admin / Warden / Student).
+import { memo } from "react";
 import {
   Shield,
   X,
@@ -7,7 +8,7 @@ import {
 import { cls } from "../utils/classNames";
 import { Avatar } from "../components/common/Avatar";
 
-export function Sidebar({ nav,current,onNav,onProfile,open,onClose,accentClass,tagLabel,footerName,footerSub }) {
+export const Sidebar = memo(function Sidebar({ nav,current,onNav,onProfile,open,onClose,accentClass,tagLabel,footerName,footerSub }) {
   const splitAt = nav.length > 7 ? 6 : nav.length;
   const groups  = nav.length > 7
     ? [{title:"Management",items:nav.slice(0,splitAt)},{title:"Analytics & Safety",items:nav.slice(splitAt)}]
@@ -58,4 +59,4 @@ export function Sidebar({ nav,current,onNav,onProfile,open,onClose,accentClass,t
       </aside>
     </>
   );
-}
+});

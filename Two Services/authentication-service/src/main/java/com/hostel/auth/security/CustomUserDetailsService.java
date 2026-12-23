@@ -2,6 +2,7 @@ package com.hostel.auth.security;
 
 import com.hostel.auth.entity.User;
 import com.hostel.auth.repository.UserRepository;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -20,10 +21,13 @@ public class CustomUserDetailsService implements UserDetailsService {
     }
 
     @Override
+    @Cacheable(cacheNames = "userDetails", key = "#usernameOrEmail != null ? #usernameOrEmail.trim().toLowerCase() : ''")
     public UserDetails loadUserByUsername(String usernameOrEmail) throws UsernameNotFoundException {
-        User user = userRepository.findByUsername(usernameOrEmail)
-                .orElseGet(() -> userRepository.findByEmail(usernameOrEmail)
-                        .orElseThrow(() -> new UsernameNotFoundException("User not found with username or email: " + usernameOrEmail)));
+        String key = usernameOrEmail != null ? usernameOrEmail.trim() : "";
+        User user = userRepository.findFirstByUsernameIgnoreCaseOrEmailIgnoreCase(key, key)
+                .or(() -> userRepository.findByUsername(key))
+                .or(() -> userRepository.findByEmail(key))
+                .orElseThrow(() -> new UsernameNotFoundException("User not found with username or email: " + usernameOrEmail));
 
         return new org.springframework.security.core.userdetails.User(
                 user.getUsername(),

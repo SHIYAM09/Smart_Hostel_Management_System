@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, lazy, Suspense } from "react";
 import {
   AlertTriangle,
   Edit2,
@@ -16,7 +16,7 @@ import { FormField } from "../../components/common/FormField";
 import { Input } from "../../components/common/Input";
 import { Select } from "../../components/common/Select";
 import { Button } from "../../components/common/Button";
-import { StudentImportModal } from "../../components/warden/StudentImportModal";
+const StudentImportModal = lazy(() => import("../../components/warden/StudentImportModal").then((m) => ({ default: m.StudentImportModal })));
 
 const EMPTY_FORM = {
   name: "",
@@ -226,11 +226,15 @@ export default function WardenStudents() {
         </div>
       </div>
 
-      <StudentImportModal
-        open={importOpen}
-        onClose={() => setImportOpen(false)}
-        onImport={handleImport}
-      />
+      {importOpen && (
+        <Suspense fallback={null}>
+          <StudentImportModal
+            open={importOpen}
+            onClose={() => setImportOpen(false)}
+            onImport={handleImport}
+          />
+        </Suspense>
+      )}
 
       <Modal open={!!viewS} onClose={() => setViewS(null)} title="Student Details">
         {viewS && (

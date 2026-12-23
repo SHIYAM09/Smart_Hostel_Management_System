@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertCircle,
@@ -58,21 +58,15 @@ export default function Login({ onLogin, onRegister }) {
   const [error, setError] = useState("");
   const [serverWaking, setServerWaking] = useState(false);
   const [isForgotModalOpen, setIsForgotModalOpen] = useState(false);
+  const submittingRef = useRef(false);
 
-  // Silently wake up the backend on page load to avoid cold-start delays
+  // Non-blocking background backend health monitor with exponential backoff
   useEffect(() => {
-    let active = true;
-    const timer = setTimeout(() => {
-      if (active) setServerWaking(true);
-    }, 1500);
-    authService.warmUp().finally(() => {
-      clearTimeout(timer);
-      if (active) setServerWaking(false);
+    const unsubscribe = authService.subscribeBackendStatus(({ status }) => {
+      setServerWaking(status === "waking");
     });
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
+    authService.startBackendHealthMonitor();
+    return unsubscribe;
   }, []);
 
   const completeAuthSession = (response, identifier) => {
@@ -111,31 +105,38 @@ export default function Login({ onLogin, onRegister }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (loading || submittingRef.current) return;
     setError("");
     if (!usernameOrEmail.trim() || !password) {
       setError("Please enter both username/email and password.");
       return;
     }
+    submittingRef.current = true;
     setLoading(true);
     setActiveDemoRole(null);
 
     try {
       await authenticate(usernameOrEmail.trim(), password);
     } catch (err) {
+      if (!err.response || err.code === "ECONNABORTED") {
+        authService.startBackendHealthMonitor();
+      }
       const msg =
         err.response?.data?.message ||
         err.response?.data?.errors?.[0] ||
         (!err.response
-          ? "Backend server is connecting. Please wait a moment and try signing in again."
+          ? "Backend server is waking up. It will be ready in a few seconds — click Sign In again once ready."
           : "Invalid username/email or password.");
       setError(msg);
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };
 
   const handleDemoLogin = async (account) => {
-    if (loading) return;
+    if (loading || submittingRef.current) return;
+    submittingRef.current = true;
     setError("");
     setUsernameOrEmail(account.username);
     setPassword(account.password);
@@ -169,14 +170,18 @@ export default function Login({ onLogin, onRegister }) {
           return;
         }
       }
+      if (!err.response || err.code === "ECONNABORTED") {
+        authService.startBackendHealthMonitor();
+      }
       const msg =
         err.response?.data?.message ||
         err.response?.data?.errors?.[0] ||
         (!err.response
-          ? "Backend server is connecting. Please wait a moment and try signing in again."
+          ? "Backend server is waking up. Please try again in a few seconds."
           : `Demo ${account.label} account not found. Please verify seeded users in MongoDB.`);
       setError(msg);
     } finally {
+      submittingRef.current = false;
       setLoading(false);
       setActiveDemoRole(null);
     }

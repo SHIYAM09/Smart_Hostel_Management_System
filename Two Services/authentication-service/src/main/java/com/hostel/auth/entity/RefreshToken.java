@@ -10,7 +10,10 @@ import java.time.Instant;
 @AllArgsConstructor
 @Builder
 @Entity
-@Table(name = "REFRESH_TOKENS")
+@Table(name = "REFRESH_TOKENS", indexes = {
+    @Index(name = "IDX_REFRESH_TOKEN", columnList = "token"),
+    @Index(name = "IDX_REFRESH_USER", columnList = "username")
+})
 public class RefreshToken {
 
     @Id

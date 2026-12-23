@@ -38,7 +38,7 @@ export function StudentImportModal({ open, onClose, onImport }) {
     setFileName(file.name);
     try {
       const buffer = await file.arrayBuffer();
-      const { students, errors: parseErrors } = parseStudentsFromExcel(buffer);
+      const { students, errors: parseErrors } = await parseStudentsFromExcel(buffer);
       setPreview(students);
       setErrors(parseErrors);
     } catch {

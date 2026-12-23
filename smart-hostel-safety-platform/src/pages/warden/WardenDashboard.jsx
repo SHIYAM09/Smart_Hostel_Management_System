@@ -43,8 +43,13 @@ export default function WardenDashboard({ onNav }) {
 
   useEffect(() => {
     refreshDashboard();
-  }, []);
-  const pct = attendance.length ? Math.round((attendance.filter(a => a.status === "present").length / attendance.length) * 100) : (dashboardMetrics?.todayAttendanceRate ? Math.round(dashboardMetrics.todayAttendanceRate) : 0);
+  }, [refreshDashboard]);
+
+  const pct = useMemo(() => (
+    attendance.length
+      ? Math.round((attendance.filter((a) => a.status === "present").length / attendance.length) * 100)
+      : (dashboardMetrics?.todayAttendanceRate ? Math.round(dashboardMetrics.todayAttendanceRate) : 0)
+  ), [attendance, dashboardMetrics]);
 
   const anomalies = useMemo(() => {
     const absentStudentIds = new Set(
@@ -57,14 +62,24 @@ export default function WardenDashboard({ onNav }) {
     );
   }, [students, attendance]);
 
-  const kpis = [
+  const kpis = useMemo(() => [
     { label:"Total Students", value:students.length || dashboardMetrics?.totalStudents || 0, sub:`${students.filter(s=>s.status==="active").length || students.length} active`, icon:Users, bg:"bg-blue-50 text-blue-600", nav:"students" },
     { label:"Occupied Rooms", value:rooms.filter(r=>r.status==="occupied").length || dashboardMetrics?.occupiedRooms || 0, sub:`${rooms.filter(r=>r.status==="vacant" || r.status==="available").length || dashboardMetrics?.availableBeds || 0} available`, icon:BedDouble, bg:"bg-indigo-50 text-indigo-600", nav:"rooms" },
     { label:"Tonight Attendance", value:`${pct}%`, sub:`${attendance.filter(a=>a.status==="absent").length} absent`, icon:CalendarCheck, bg:"bg-cyan-50 text-cyan-600", nav:"attendance" },
     { label:"System Status", value:"Active", sub:"All systems operational", icon:Zap, bg:"bg-green-50 text-green-600", nav:"ai-safety" },
     { label:"Open Complaints", value:complaints.filter(c=>c.status!=="resolved").length || dashboardMetrics?.pendingComplaints || 0, sub:"need action", icon:MessageSquareWarning, bg:"bg-amber-50 text-amber-600", nav:"complaints" },
     { label:"Active Visitors", value:visitors.filter(v=>v.status!=="checked-out"&&v.status!=="pending").length, sub:`${visitors.filter(v=>v.status==="pending").length} pending`, icon:UserCheck, bg:"bg-violet-50 text-violet-600", nav:"visitors" },
-  ];
+  ], [students, rooms, pct, attendance, complaints, visitors, dashboardMetrics]);
+
+  const weeklyTrendData = useMemo(() => [
+    { day: "Mon", present: Math.max(students.length - 2, 0), absent: 2, late: 0 },
+    { day: "Tue", present: Math.max(students.length - 1, 0), absent: 1, late: 1 },
+    { day: "Wed", present: Math.max(students.length - 3, 0), absent: 3, late: 0 },
+    { day: "Thu", present: Math.max(students.length - 2, 0), absent: 2, late: 1 },
+    { day: "Fri", present: Math.max(students.length - 4, 0), absent: 4, late: 0 },
+    { day: "Sat", present: Math.max(students.length - 5, 0), absent: 5, late: 0 },
+    { day: "Sun", present: students.length, absent: 0, late: 0 },
+  ], [students.length]);
 
   const latestUtility = (utilityData && utilityData.length > 0) ? utilityData[utilityData.length - 1] : null;
 
@@ -121,15 +136,7 @@ export default function WardenDashboard({ onNav }) {
             <h3 className="font-bold text-gray-900 text-sm">Weekly Attendance Trend</h3>
           </CardHeader>
           <CardBody className="px-0 py-0">
-            <ResponsiveContainer width="100%" height={150}><BarChart data={[
-              { day: "Mon", present: Math.max(students.length - 2, 0), absent: 2, late: 0 },
-              { day: "Tue", present: Math.max(students.length - 1, 0), absent: 1, late: 1 },
-              { day: "Wed", present: Math.max(students.length - 3, 0), absent: 3, late: 0 },
-              { day: "Thu", present: Math.max(students.length - 2, 0), absent: 2, late: 1 },
-              { day: "Fri", present: Math.max(students.length - 4, 0), absent: 4, late: 0 },
-              { day: "Sat", present: Math.max(students.length - 5, 0), absent: 5, late: 0 },
-              { day: "Sun", present: students.length, absent: 0, late: 0 },
-            ]}><CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0"/><XAxis dataKey="day" tick={{fontSize:10,fill:"#9ca3af"}} axisLine={false} tickLine={false}/><YAxis tick={{fontSize:10,fill:"#9ca3af"}} axisLine={false} tickLine={false}/><Tooltip contentStyle={{borderRadius:12,border:"1px solid #e5e7eb",fontSize:11}}/><Bar dataKey="present" fill="#1a56db" radius={[4,4,0,0]} name="Present"/><Bar dataKey="absent" fill="#fca5a5" radius={[4,4,0,0]} name="Absent"/><Bar dataKey="late" fill="#fcd34d" radius={[4,4,0,0]} name="Late"/></BarChart></ResponsiveContainer>
+            <ResponsiveContainer width="100%" height={150}><BarChart data={weeklyTrendData}><CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0"/><XAxis dataKey="day" tick={{fontSize:10,fill:"#9ca3af"}} axisLine={false} tickLine={false}/><YAxis tick={{fontSize:10,fill:"#9ca3af"}} axisLine={false} tickLine={false}/><Tooltip contentStyle={{borderRadius:12,border:"1px solid #e5e7eb",fontSize:11}}/><Bar dataKey="present" fill="#1a56db" radius={[4,4,0,0]} name="Present"/><Bar dataKey="absent" fill="#fca5a5" radius={[4,4,0,0]} name="Absent"/><Bar dataKey="late" fill="#fcd34d" radius={[4,4,0,0]} name="Late"/></BarChart></ResponsiveContainer>
           </CardBody>
         </Card>
         <Card className="lg:col-span-2 p-5">

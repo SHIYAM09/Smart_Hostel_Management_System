@@ -10,7 +10,9 @@ import java.time.LocalDateTime;
 @AllArgsConstructor
 @Builder
 @Entity
-@Table(name = "LOGIN_HISTORY")
+@Table(name = "LOGIN_HISTORY", indexes = {
+    @Index(name = "IDX_LOGIN_HIST_USER_TIME", columnList = "username, timestamp")
+})
 public class LoginHistory {
 
     @Id

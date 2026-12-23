@@ -15,13 +15,17 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Component
 public class JwtAuthFilter extends OncePerRequestFilter {
 
+    private static final long TOKEN_CACHE_TTL_MS = 60_000L;
     private final JwtUtil jwtUtil;
     private final CustomUserDetailsService customUserDetailsService;
     private final JwtBlacklistRepository jwtBlacklistRepository;
+    private final Map<String, Long> verifiedNonBlacklistedTokens = new ConcurrentHashMap<>();
 
     public JwtAuthFilter(JwtUtil jwtUtil,
                          CustomUserDetailsService customUserDetailsService,
@@ -31,13 +35,38 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         this.jwtBlacklistRepository = jwtBlacklistRepository;
     }
 
+    public void evictToken(String token) {
+        if (token != null && !token.isBlank()) {
+            String raw = token.startsWith("Bearer ") ? token.substring(7) : token;
+            verifiedNonBlacklistedTokens.remove(raw);
+        }
+    }
+
+    private boolean isTokenBlacklistedCached(String jwt) {
+        long now = System.currentTimeMillis();
+        Long cachedUntil = verifiedNonBlacklistedTokens.get(jwt);
+        if (cachedUntil != null && cachedUntil > now) {
+            return false;
+        }
+        boolean blacklisted = jwtBlacklistRepository.existsByToken(jwt);
+        if (!blacklisted) {
+            if (verifiedNonBlacklistedTokens.size() > 5000) {
+                verifiedNonBlacklistedTokens.clear();
+            }
+            verifiedNonBlacklistedTokens.put(jwt, now + TOKEN_CACHE_TTL_MS);
+        } else {
+            verifiedNonBlacklistedTokens.remove(jwt);
+        }
+        return blacklisted;
+    }
+
     @Override
     protected void doFilterInternal(@NonNull HttpServletRequest request,
                                     @NonNull HttpServletResponse response,
                                     @NonNull FilterChain filterChain) throws ServletException, IOException {
         String jwt = getJwtFromRequest(request);
 
-        if (StringUtils.hasText(jwt) && !jwtBlacklistRepository.existsByToken(jwt) && jwtUtil.validateToken(jwt)) {
+        if (StringUtils.hasText(jwt) && jwtUtil.validateToken(jwt) && !isTokenBlacklistedCached(jwt)) {
             String username = jwtUtil.getUsernameFromToken(jwt);
             UserDetails userDetails = customUserDetailsService.loadUserByUsername(username);
 

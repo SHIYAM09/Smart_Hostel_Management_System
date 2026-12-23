@@ -1,10 +1,11 @@
 // Top header bar with page title, subtitle, and notification bell.
+import { memo } from "react";
 import {
   Bell,
   Menu,
 } from "lucide-react";
 
-export function Topbar({ title,subtitle,onMenu,onBell,unread,alertCount }) {
+export const Topbar = memo(function Topbar({ title,subtitle,onMenu,onBell,unread,alertCount }) {
   return (
     <header className="h-16 bg-white border-b border-blue-100 flex items-center px-5 gap-4 sticky top-0 z-20 shadow-sm">
       <button onClick={onMenu} className="p-2.5 rounded-xl hover:bg-blue-50 text-gray-500 hover:text-blue-600 lg:hidden transition-colors"><Menu size={21}/></button>
@@ -23,4 +24,4 @@ export function Topbar({ title,subtitle,onMenu,onBell,unread,alertCount }) {
       </div>
     </header>
   );
-}
+});

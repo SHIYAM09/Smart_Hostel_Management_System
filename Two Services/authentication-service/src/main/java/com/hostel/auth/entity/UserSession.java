@@ -10,7 +10,10 @@ import java.time.LocalDateTime;
 @AllArgsConstructor
 @Builder
 @Entity
-@Table(name = "USER_SESSIONS")
+@Table(name = "USER_SESSIONS", indexes = {
+    @Index(name = "IDX_USER_SESSIONS_USER", columnList = "username"),
+    @Index(name = "IDX_USER_SESSIONS_TOKEN", columnList = "token")
+})
 public class UserSession {
 
     @Id

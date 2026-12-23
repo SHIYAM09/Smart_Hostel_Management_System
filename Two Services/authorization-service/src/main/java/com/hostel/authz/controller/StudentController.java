@@ -87,9 +87,11 @@ public class StudentController {
 
     @GetMapping
     @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN')")
-    @Operation(summary = "Get All Students", description = "Retrieves a list of all registered students.")
-    public ResponseEntity<ApiResponse<List<StudentDto>>> getAllStudents() {
-        return ResponseEntity.ok(ApiResponse.success("Students retrieved", hostelService.getAllStudents()));
+    @Operation(summary = "Get All Students", description = "Retrieves registered students (supports optional page and size query params).")
+    public ResponseEntity<ApiResponse<List<StudentDto>>> getAllStudents(
+            @RequestParam(value = "page", required = false) Integer page,
+            @RequestParam(value = "size", required = false) Integer size) {
+        return ResponseEntity.ok(ApiResponse.success("Students retrieved", hostelService.getAllStudents(page, size)));
     }
 
     @GetMapping("/search")
