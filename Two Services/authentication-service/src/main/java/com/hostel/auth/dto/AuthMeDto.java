@@ -20,4 +20,6 @@ public class AuthMeDto {
     private String phone;
     private Set<String> roles;
     private boolean active;
+    private String createdBy;
+    private String profileStatus;
 }

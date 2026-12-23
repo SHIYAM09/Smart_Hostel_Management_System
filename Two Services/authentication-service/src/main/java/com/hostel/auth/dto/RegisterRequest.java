@@ -28,6 +28,7 @@ public class RegisterRequest {
 
     private String fullName;
     private String phone;
+    private String rollNumber;
     private Integer yearOfStudy;
     private String department;
 }

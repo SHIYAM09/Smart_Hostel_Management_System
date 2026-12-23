@@ -304,6 +304,7 @@ export function HostelProvider({ children }) {
           const fetched = res.map((s) => ({
             id: s.id,
             rawId: s.id,
+            oracleUserId: s.oracleUserId ?? s.userId ?? null,
             name: s.fullName || s.name || "Student",
             fullName: s.fullName || s.name || "Student",
             rollNo: s.rollNumber || s.rollNo || `22CS${s.id}`,
@@ -1224,6 +1225,7 @@ export function HostelProvider({ children }) {
       const newStudentObj = {
         id: created?.id || created?._id || `STU_${Date.now()}`,
         rawId: created?.id || created?._id,
+        oracleUserId: created?.oracleUserId ?? created?.userId ?? null,
         name: created?.fullName || studentData.name || studentData.fullName,
         fullName: created?.fullName || studentData.name || studentData.fullName,
         rollNo: created?.rollNumber || studentData.rollNo || studentData.rollNumber,

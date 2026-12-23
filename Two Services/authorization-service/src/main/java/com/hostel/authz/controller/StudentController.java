@@ -85,6 +85,19 @@ public class StudentController {
         return ResponseEntity.ok(ApiResponse.success("Profile retrieved", hostelService.getMyStudentProfile(authentication.getName())));
     }
 
+    @GetMapping("/by-oracle-user/{oracleUserId}")
+    @Operation(summary = "Get Student Profile by Oracle User ID", description = "Internal service lookup returning MongoDB Student linked to Oracle USERS.ID.")
+    public ResponseEntity<ApiResponse<StudentDto>> getStudentByOracleUserId(@PathVariable("oracleUserId") Long oracleUserId) {
+        return ResponseEntity.ok(ApiResponse.success("Student profile retrieved", hostelService.getStudentByOracleUserId(oracleUserId)));
+    }
+
+    @PostMapping("/internal/from-auth")
+    @Operation(summary = "Provision Student Profile from Oracle Auth", description = "Internal idempotent endpoint called after Oracle account creation.")
+    public ResponseEntity<ApiResponse<StudentDto>> createOrLinkFromAuth(@RequestBody CreateStudentRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(ApiResponse.success("Student profile linked to Oracle user", hostelService.createOrLinkStudentFromAuth(request)));
+    }
+
     @GetMapping
     @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN')")
     @Operation(summary = "Get All Students", description = "Retrieves registered students (supports optional page and size query params).")

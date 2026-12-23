@@ -7,6 +7,7 @@ import com.hostel.authz.service.AuthorizationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
@@ -24,6 +25,7 @@ public class AiHistoryController {
     }
 
     @PostMapping
+    @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN', 'STUDENT')")
     @Operation(summary = "Save AI Chat query & response history")
     public ResponseEntity<ApiResponse<AiChatHistory>> saveChatHistory(@RequestBody AiChatHistory chat, Authentication authentication) {
         if (authentication != null) {
@@ -33,6 +35,7 @@ public class AiHistoryController {
     }
 
     @GetMapping("/{username}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN', 'STUDENT')")
     @Operation(summary = "Get AI Chat history for a specific user")
     public ResponseEntity<ApiResponse<List<AiChatHistory>>> getChatHistoryByUser(@PathVariable String username, Authentication authentication) {
         String targetUser = username;

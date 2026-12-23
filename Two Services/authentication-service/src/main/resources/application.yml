@@ -16,8 +16,8 @@ spring:
     time-zone: Asia/Kolkata
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:oracle:thin:@localhost:1521/XEPDB1}
-    username: ${SPRING_DATASOURCE_USERNAME:system}
-    password: ${SPRING_DATASOURCE_PASSWORD:swathi_02}
+    username: ${SPRING_DATASOURCE_USERNAME}
+    password: ${SPRING_DATASOURCE_PASSWORD}
     driver-class-name: oracle.jdbc.OracleDriver
     hikari:
       pool-name: AuthHikariPool
@@ -47,9 +47,15 @@ spring:
         dialect: org.hibernate.dialect.OracleDialect
 
 jwt:
-  secret: ${JWT_SECRET:404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
+  secret: ${JWT_SECRET}
   expirationMs: 86400000 # 24 hours
   refreshExpirationMs: 604800000 # 7 days
+
+app:
+  services:
+    authz-url: ${AUTHZ_SERVICE_URL:}
+  internal:
+    service-key: ${INTERNAL_SERVICE_SECRET:}
 
 management:
   endpoints:

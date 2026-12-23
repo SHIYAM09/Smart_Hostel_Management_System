@@ -82,7 +82,7 @@ class AuthServiceTest {
         Authentication authMock = mock(Authentication.class);
         when(authenticationManager.authenticate(any(UsernamePasswordAuthenticationToken.class))).thenReturn(authMock);
         when(userRepository.findByUsername("student_alex")).thenReturn(Optional.of(sampleUser));
-        when(jwtUtil.generateAccessToken(authMock)).thenReturn("mock_access_token");
+        when(jwtUtil.generateAccessToken(any(), any(), any(), any())).thenReturn("mock_access_token");
         when(jwtUtil.generateRefreshToken("student_alex")).thenReturn("mock_refresh_token");
 
         AuthResponse response = authService.login(request, "127.0.0.1", "Mozilla");
@@ -113,7 +113,7 @@ class AuthServiceTest {
 
         Authentication authMock = mock(Authentication.class);
         when(authenticationManager.authenticate(any(UsernamePasswordAuthenticationToken.class))).thenReturn(authMock);
-        when(jwtUtil.generateAccessToken(authMock)).thenReturn("mock_access_token");
+        when(jwtUtil.generateAccessToken(any(), any(), any(), any())).thenReturn("mock_access_token");
         when(jwtUtil.generateRefreshToken("new_student_unique")).thenReturn("mock_refresh_token");
 
         AuthResponse response = authService.register(request);

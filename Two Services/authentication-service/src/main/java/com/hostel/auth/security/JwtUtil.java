@@ -45,6 +45,33 @@ public class JwtUtil {
                 .compact();
     }
 
+    public String generateAccessToken(Long userId, String username, String email, List<String> roles) {
+        var builder = Jwts.builder()
+                .subject(username)
+                .claim("roles", roles);
+        if (userId != null) {
+            builder.claim("userId", userId);
+        }
+        if (email != null && !email.isBlank()) {
+            builder.claim("email", email);
+        }
+        return builder
+                .issuedAt(new Date())
+                .expiration(new Date((new Date()).getTime() + jwtExpirationMs))
+                .signWith(getSigningKey())
+                .compact();
+    }
+
+    public Long getUserIdFromToken(String token) {
+        Object claim = Jwts.parser()
+                .verifyWith(getSigningKey())
+                .build()
+                .parseSignedClaims(token)
+                .getPayload()
+                .get("userId");
+        return claim instanceof Number n ? n.longValue() : null;
+    }
+
     public String generateRefreshToken(String username) {
         return Jwts.builder()
                 .subject(username)

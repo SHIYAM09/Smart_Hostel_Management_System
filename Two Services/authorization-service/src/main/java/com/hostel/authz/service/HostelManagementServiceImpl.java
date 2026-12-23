@@ -1,7 +1,9 @@
 package com.hostel.authz.service;
 
+import com.hostel.authz.client.OracleAuthClient;
 import com.hostel.authz.dto.*;
 import com.hostel.authz.entity.*;
+import com.hostel.authz.security.AuthenticatedUserDetails;
 import com.hostel.authz.security.AuthorizationException;
 import com.hostel.authz.security.BadRequestException;
 import com.hostel.authz.security.DuplicateResourceException;
@@ -63,6 +65,9 @@ public class HostelManagementServiceImpl implements HostelManagementService {
 
     @Autowired(required = false)
     private CacheManager cacheManager;
+
+    @Autowired(required = false)
+    private OracleAuthClient oracleAuthClient;
 
     @org.springframework.beans.factory.annotation.Autowired
     public HostelManagementServiceImpl(UserRepository userRepository,
@@ -137,13 +142,22 @@ public class HostelManagementServiceImpl implements HostelManagementService {
             Set<String> ownedIds
     ) {}
 
+    private Long extractOracleUserIdFromSecurityContext() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.getDetails() instanceof AuthenticatedUserDetails details) {
+            return details.oracleUserId();
+        }
+        return null;
+    }
+
     private StudentIdentity resolveStudentIdentity(String username) {
         if (username == null || username.isBlank()) {
             return new StudentIdentity(null, null, null, null, "Student User", "", "", "Unassigned", "Unassigned", "", Collections.emptySet());
         }
 
         String safe = username.trim();
-        String cacheKey = safe.toLowerCase();
+        Long contextOracleUserId = extractOracleUserIdFromSecurityContext();
+        String cacheKey = (contextOracleUserId != null ? contextOracleUserId + ":" : "") + safe.toLowerCase();
         long now = System.currentTimeMillis();
         CachedIdentity cached = identityCache.get(cacheKey);
         if (cached != null && cached.expiresAt() > now) {
@@ -160,7 +174,10 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         String finalPhone = user != null && user.getPhone() != null && !user.getPhone().isBlank() ? user.getPhone().trim() : "";
 
         Student student = null;
-        if (user != null && user.getId() != null) {
+        if (contextOracleUserId != null) {
+            student = studentRepository.findByOracleUserId(contextOracleUserId).orElse(null);
+        }
+        if (student == null && user != null && user.getId() != null) {
             student = studentRepository.findByAuthUserId(user.getId()).orElse(null);
             if (student == null) {
                 long hashedUserId = (long) Math.abs(user.getId().hashCode());
@@ -179,9 +196,15 @@ public class HostelManagementServiceImpl implements HostelManagementService {
         }
 
         Set<String> ownedIds = new LinkedHashSet<>();
+        if (contextOracleUserId != null) {
+            ownedIds.add(String.valueOf(contextOracleUserId));
+        }
         if (student != null) {
             if (student.getId() != null && !student.getId().isBlank()) {
                 ownedIds.add(student.getId().trim());
+            }
+            if (student.getOracleUserId() != null) {
+                ownedIds.add(String.valueOf(student.getOracleUserId()));
             }
             if (student.getAuthUserId() != null && !student.getAuthUserId().isBlank()) {
                 ownedIds.add(student.getAuthUserId().trim());
@@ -198,11 +221,15 @@ public class HostelManagementServiceImpl implements HostelManagementService {
             ownedIds.add(String.valueOf((long) Math.abs(user.getId().hashCode())));
         }
 
-        Long numericUserId = student != null && student.getUserId() != null
-                ? student.getUserId()
-                : (user != null && user.getId() != null
-                        ? (long) Math.abs(user.getId().hashCode())
-                        : (long) Math.abs(safe.hashCode()));
+        Long numericUserId = student != null && student.getOracleUserId() != null
+                ? student.getOracleUserId()
+                : (contextOracleUserId != null
+                        ? contextOracleUserId
+                        : (student != null && student.getUserId() != null
+                                ? student.getUserId()
+                                : (user != null && user.getId() != null
+                                        ? (long) Math.abs(user.getId().hashCode())
+                                        : (long) Math.abs(safe.hashCode()))));
 
         String canonicalId = (student != null && student.getId() != null && !student.getId().isBlank())
                 ? student.getId().trim()
@@ -326,6 +353,90 @@ public class HostelManagementServiceImpl implements HostelManagementService {
             throw new BadRequestException("Register/Roll number is required.");
         }
 
+        // DUAL-DATABASE ORCHESTRATION (Oracle Authentication Service + MongoDB Student Profile)
+        if (oracleAuthClient != null && oracleAuthClient.isConfigured()) {
+            if (email.isBlank()) {
+                throw new BadRequestException("Student email is required.");
+            }
+            if (!email.matches(EMAIL_REGEX)) {
+                throw new BadRequestException("Please enter a valid email address.");
+            }
+            String rawPassword = request.getPassword() != null ? request.getPassword() : "";
+            if (rawPassword.length() < 6) {
+                throw new BadRequestException("Password must be at least 6 characters.");
+            }
+
+            if (studentRepository.findByEmailIgnoreCase(email).isPresent()) {
+                throw new DuplicateResourceException("A user with this email is already registered.");
+            }
+            if (studentRepository.findByRollNumberIgnoreCase(rollNumber).isPresent()) {
+                throw new DuplicateResourceException("A student with this register number is already registered.");
+            }
+
+            // STEP A: Create (or idempotently resume PENDING_PROFILE) Oracle user account
+            Map<String, Object> oracleUser = oracleAuthClient.provisionStudentUser(request, email);
+            Object rawOracleId = oracleUser.get("userId");
+            if (!(rawOracleId instanceof Number n)) {
+                throw new IllegalStateException("Oracle provisioning did not return a numeric userId.");
+            }
+            Long oracleUserId = n.longValue();
+
+            // STEP B: Check idempotently if MongoDB student profile already linked to this oracleUserId
+            Optional<Student> existingLinked = studentRepository.findByOracleUserId(oracleUserId);
+            if (existingLinked.isPresent()) {
+                oracleAuthClient.markOracleProfileActive(oracleUserId);
+                evictIdentityCache();
+                StudentDto existingDto = mapToStudentDto(existingLinked.get());
+                existingDto.setProfileStatus("ACTIVE");
+                return existingDto;
+            }
+
+            Student student = Student.builder()
+                    .oracleUserId(oracleUserId)
+                    .userId(oracleUserId)
+                    .fullName(fullName)
+                    .email(email)
+                    .phone(phone)
+                    .rollNumber(rollNumber)
+                    .department(department)
+                    .yearOfStudy(yearOfStudy)
+                    .hostelBlock(hostelBlock)
+                    .roomNumber(roomNumber)
+                    .status(status)
+                    .createdBy("WARDEN")
+                    .absenceStreak(0)
+                    .build();
+
+            Student saved;
+            try {
+                saved = studentRepository.save(student);
+            } catch (DuplicateKeyException dk) {
+                log.error("CROSS_DB_PARTIAL_FAILURE DuplicateKey while creating MongoDB student for oracleUserId={}: {}", oracleUserId, dk.getMessage());
+                throw new DuplicateResourceException("A student profile with this Oracle user ID, email, or register number already exists.");
+            } catch (Exception ex) {
+                // Retain recoverable PENDING_PROFILE in Oracle rather than deleting records
+                log.error("CROSS_DB_PARTIAL_FAILURE MongoDB profile creation failed after Oracle userId={} was created (status=PENDING_PROFILE). Safe retry enabled. Error: {}",
+                        oracleUserId, ex.getMessage());
+                throw new BadRequestException("Oracle authentication user created (pending profile completion), but MongoDB student profile save failed. Please retry with the same details to complete setup.");
+            }
+
+            // STEP C: Mark Oracle user profileStatus ACTIVE
+            try {
+                oracleAuthClient.markOracleProfileActive(oracleUserId);
+            } catch (Exception statusEx) {
+                log.warn("Student saved in MongoDB (id={}, oracleUserId={}), but marking Oracle status ACTIVE deferred: {}",
+                        saved.getId(), oracleUserId, statusEx.getMessage());
+            }
+
+            evictIdentityCache();
+            log.info("Dual-DB student created: mongoId={}, oracleUserId={}, rollNumber={}, email={}",
+                    saved.getId(), oracleUserId, saved.getRollNumber(), saved.getEmail());
+            StudentDto dto = mapToStudentDto(saved);
+            dto.setProfileStatus("ACTIVE");
+            return dto;
+        }
+
+        // Fallback single-service flow ONLY when OracleAuthClient URL is not configured (e.g., isolated unit tests)
         User user = null;
         if (request.getAuthUserId() != null && !request.getAuthUserId().isBlank()) {
             user = userRepository.findById(request.getAuthUserId().trim()).orElse(null);
@@ -436,6 +547,79 @@ public class HostelManagementServiceImpl implements HostelManagementService {
     }
 
     @Override
+    public StudentDto createOrLinkStudentFromAuth(CreateStudentRequest request) {
+        Long oracleUserId = request.getOracleUserId() != null ? request.getOracleUserId() : request.getUserId();
+        if (oracleUserId == null) {
+            throw new BadRequestException("oracleUserId is required to link student profile.");
+        }
+        Optional<Student> existingByOracle = studentRepository.findByOracleUserId(oracleUserId);
+        if (existingByOracle.isPresent()) {
+            return mapToStudentDto(existingByOracle.get());
+        }
+
+        String normalizedEmail = request.getEmail() != null ? request.getEmail().trim().toLowerCase(Locale.ROOT) : "";
+        if (!normalizedEmail.isBlank()) {
+            Optional<Student> existingByEmail = studentRepository.findByEmailIgnoreCase(normalizedEmail);
+            if (existingByEmail.isPresent()) {
+                Student existing = existingByEmail.get();
+                if (existing.getOracleUserId() == null) {
+                    existing.setOracleUserId(oracleUserId);
+                    existing.setUserId(oracleUserId);
+                    Student saved = studentRepository.save(existing);
+                    evictIdentityCache();
+                    return mapToStudentDto(saved);
+                }
+                return mapToStudentDto(existing);
+            }
+        }
+
+        String roll = (request.getRollNumber() != null && !request.getRollNumber().isBlank())
+                ? request.getRollNumber().trim()
+                : null;
+        if (roll != null && studentRepository.findByRollNumberIgnoreCase(roll).isPresent()) {
+            throw new DuplicateResourceException("A student with this register number already exists.");
+        }
+
+        String room = (request.getRoomNumber() != null && !request.getRoomNumber().isBlank()) ? request.getRoomNumber().trim() : "Unassigned";
+        String block = (request.getHostelBlock() != null && !request.getHostelBlock().isBlank())
+                ? request.getHostelBlock().trim()
+                : resolveHostelBlock(room, "Unassigned");
+
+        Student student = Student.builder()
+                .oracleUserId(oracleUserId)
+                .userId(oracleUserId)
+                .fullName(request.getFullName() != null && !request.getFullName().isBlank() ? request.getFullName().trim() : normalizedEmail)
+                .email(normalizedEmail.isBlank() ? null : normalizedEmail)
+                .phone(request.getPhone() != null ? request.getPhone().trim() : "")
+                .rollNumber(roll)
+                .department(request.getDepartment() != null && !request.getDepartment().isBlank() ? request.getDepartment().trim() : "General")
+                .yearOfStudy(request.getYearOfStudy() != null && request.getYearOfStudy() > 0 ? request.getYearOfStudy() : 1)
+                .roomNumber(room)
+                .hostelBlock(block)
+                .status("ACTIVE")
+                .createdBy("SELF")
+                .absenceStreak(0)
+                .build();
+
+        Student saved = studentRepository.save(student);
+        evictIdentityCache();
+        return mapToStudentDto(saved);
+    }
+
+    @Override
+    public StudentDto getStudentByOracleUserId(Long oracleUserId) {
+        if (oracleUserId == null) {
+            throw new BadRequestException("oracleUserId is required.");
+        }
+        Student student = studentRepository.findByOracleUserId(oracleUserId).orElse(null);
+        if (student == null) {
+            log.error("Data consistency issue (Scenario E): No MongoDB student profile linked to oracleUserId={}.", oracleUserId);
+            throw new ResourceNotFoundException("Student profile not found for your account. Please contact your warden or administrator.");
+        }
+        return mapToStudentDto(student);
+    }
+
+    @Override
     public StudentDto updateStudent(String id, StudentDto dto) {
         Student student = studentRepository.findById(id)
                 .orElseGet(() -> studentRepository.findAll().stream()
@@ -492,6 +676,9 @@ public class HostelManagementServiceImpl implements HostelManagementService {
             if (saved.getEmail() != null && !saved.getEmail().isBlank()) linkedUser.setEmail(saved.getEmail());
             userRepository.save(linkedUser);
         }
+        if (oracleAuthClient != null && oracleAuthClient.isConfigured() && saved.getOracleUserId() != null) {
+            oracleAuthClient.syncOracleUserBasicInfo(saved.getOracleUserId(), saved.getFullName(), saved.getPhone(), saved.getEmail());
+        }
 
         evictIdentityCache();
         return mapToStudentDto(saved);
@@ -543,6 +730,9 @@ public class HostelManagementServiceImpl implements HostelManagementService {
             if (saved.getPhone() != null) user.setPhone(saved.getPhone());
             if (saved.getEmail() != null && !saved.getEmail().isBlank()) user.setEmail(saved.getEmail());
             userRepository.save(user);
+        }
+        if (oracleAuthClient != null && oracleAuthClient.isConfigured() && saved.getOracleUserId() != null) {
+            oracleAuthClient.syncOracleUserBasicInfo(saved.getOracleUserId(), saved.getFullName(), saved.getPhone(), saved.getEmail());
         }
 
         evictIdentityCache();
@@ -2200,6 +2390,7 @@ public class HostelManagementServiceImpl implements HostelManagementService {
 
         return StudentDto.builder()
                 .id(mappedId)
+                .oracleUserId(s.getOracleUserId())
                 .authUserId(s.getAuthUserId())
                 .userId(s.getUserId())
                 .rollNumber(s.getRollNumber())

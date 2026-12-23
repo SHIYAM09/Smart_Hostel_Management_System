@@ -39,6 +39,9 @@ public class AuthorizationController {
 
     @Autowired(required = false)
     private org.springframework.cache.CacheManager cacheManager;
+
+    @org.springframework.beans.factory.annotation.Value("${app.auth.allow-local-mongo-fallback:false}")
+    private boolean allowLocalMongoFallback = true;
     private static final org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder PASSWORD_ENCODER =
             new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder();
 
@@ -57,6 +60,10 @@ public class AuthorizationController {
     @PostMapping("/register")
     @Operation(summary = "Student Registration", description = "Registers a new student user and returns access token.")
     public ResponseEntity<ApiResponse<Map<String, Object>>> register(@RequestBody Map<String, Object> request) {
+        if (!allowLocalMongoFallback) {
+            return ResponseEntity.status(HttpStatus.GONE)
+                    .body(ApiResponse.error("MongoDB fallback authentication is disabled in production. Please register via the Oracle authentication service (/api/v1/auth/register)."));
+        }
         String username = String.valueOf(request.getOrDefault("username", "")).trim();
         String email = String.valueOf(request.getOrDefault("email", "")).trim().toLowerCase(Locale.ROOT);
         String password = String.valueOf(request.getOrDefault("password", ""));
@@ -215,6 +222,10 @@ public class AuthorizationController {
     @PostMapping("/login")
     @Operation(summary = "User Login", description = "Authenticates user and returns a valid signed JWT Access Token and user details.")
     public ResponseEntity<ApiResponse<Map<String, Object>>> login(@RequestBody Map<String, String> request) {
+        if (!allowLocalMongoFallback) {
+            return ResponseEntity.status(HttpStatus.GONE)
+                    .body(ApiResponse.error("MongoDB fallback authentication is disabled in production. Please sign in via the Oracle authentication service (/api/v1/auth/login)."));
+        }
         long startNs = System.nanoTime();
         String usernameOrEmail = request.getOrDefault("usernameOrEmail", request.getOrDefault("username", "")).trim();
         String password = request.getOrDefault("password", "");

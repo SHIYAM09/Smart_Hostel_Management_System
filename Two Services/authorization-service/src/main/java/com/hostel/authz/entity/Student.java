@@ -16,6 +16,8 @@ public class Student {
     private String id;
 
     @Indexed
+    private Long oracleUserId;
+    @Indexed
     private String authUserId;
     @Indexed
     private Long userId;

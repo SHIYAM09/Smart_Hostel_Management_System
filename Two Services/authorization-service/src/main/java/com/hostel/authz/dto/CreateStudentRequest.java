@@ -14,6 +14,7 @@ import lombok.NoArgsConstructor;
 @Builder
 public class CreateStudentRequest {
 
+    private Long oracleUserId;
     private Long userId;
     private String authUserId;
 

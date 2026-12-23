@@ -8,6 +8,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -24,6 +25,7 @@ public class RbacController {
     }
 
     @PostMapping("/permissions")
+    @PreAuthorize("hasRole('ADMIN')")
     @Operation(summary = "Assign or update permissions for a Role")
     public ResponseEntity<ApiResponse<RolePermission>> updatePermissions(@Valid @RequestBody RolePermissionDto dto) {
         RolePermission updated = authorizationService.saveOrUpdatePermissions(dto);
@@ -31,6 +33,7 @@ public class RbacController {
     }
 
     @GetMapping("/permissions/{role}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'WARDEN')")
     @Operation(summary = "Get permissions for a specific Role")
     public ResponseEntity<ApiResponse<RolePermission>> getPermissionsByRole(@PathVariable String role) {
         RolePermission permissions = authorizationService.getPermissionsForRole(role);
@@ -38,6 +41,7 @@ public class RbacController {
     }
 
     @GetMapping("/permissions")
+    @PreAuthorize("hasRole('ADMIN')")
     @Operation(summary = "Get all Role permissions mapping")
     public ResponseEntity<ApiResponse<List<RolePermission>>> getAllPermissions() {
         return ResponseEntity.ok(ApiResponse.success("All permissions retrieved", authorizationService.getAllPermissions()));

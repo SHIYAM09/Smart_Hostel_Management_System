@@ -10,6 +10,8 @@ public interface HostelManagementService {
 
     // Students
     StudentDto createStudent(CreateStudentRequest request);
+    StudentDto createOrLinkStudentFromAuth(CreateStudentRequest request);
+    StudentDto getStudentByOracleUserId(Long oracleUserId);
     StudentDto updateStudent(String id, StudentDto dto);
     StudentDto updateMyProfile(String username, StudentDto dto);
     void deleteStudent(String id);

@@ -1,5 +1,6 @@
 package com.hostel.auth.service;
 
+import com.hostel.auth.client.HostelServiceClient;
 import com.hostel.auth.entity.JwtBlacklist;
 import com.hostel.auth.entity.LoginHistory;
 import com.hostel.auth.entity.RefreshToken;
@@ -57,6 +58,11 @@ public class AuthServiceImpl implements AuthService {
     @Autowired(required = false)
     private JwtAuthFilter jwtAuthFilter;
 
+    @Autowired(required = false)
+    private HostelServiceClient hostelServiceClient;
+
+    private static final String EMAIL_REGEX = "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$";
+
     public AuthServiceImpl(UserRepository userRepository,
                            RoleRepository roleRepository,
                            UserSessionRepository userSessionRepository,
@@ -95,8 +101,14 @@ public class AuthServiceImpl implements AuthService {
             throw new DuplicateResourceException("Username already exists.");
         }
 
-        if (Boolean.TRUE.equals(userRepository.existsByEmail(normalizedEmail))
-                || Boolean.TRUE.equals(userRepository.existsByEmailIgnoreCase(normalizedEmail))) {
+        Optional<User> existingEmailUser = userRepository.findByEmailIgnoreCase(normalizedEmail);
+        if (existingEmailUser.isPresent()) {
+            if ("WARDEN".equalsIgnoreCase(existingEmailUser.get().getCreatedBy())) {
+                throw new DuplicateResourceException("Your account has already been created by your warden. Please log in.");
+            }
+            throw new DuplicateResourceException("This email is already registered. Please log in using your existing account.");
+        }
+        if (Boolean.TRUE.equals(userRepository.existsByEmail(normalizedEmail))) {
             throw new DuplicateResourceException("This email is already registered. Please log in using your existing account.");
         }
 
@@ -105,6 +117,7 @@ public class AuthServiceImpl implements AuthService {
         Set<Role> roles = Collections.singleton(studentRole);
 
         String name = request.getFullName() != null && !request.getFullName().isBlank() ? request.getFullName().trim() : normalizedUsername;
+        boolean bridgeActive = hostelServiceClient != null && hostelServiceClient.isConfigured();
 
         User user = User.builder()
                 .username(normalizedUsername)
@@ -113,36 +126,65 @@ public class AuthServiceImpl implements AuthService {
                 .fullName(name)
                 .phone(request.getPhone() != null ? request.getPhone().trim() : null)
                 .active(true)
+                .createdBy("SELF")
+                .profileStatus(bridgeActive ? "PENDING_PROFILE" : "ACTIVE")
                 .roles(roles)
                 .build();
 
-        userRepository.save(user);
+        User savedUser = userRepository.save(user);
+        if (savedUser == null) savedUser = user;
+
+        Map<String, Object> mongoProfile = null;
+        if (bridgeActive) {
+            try {
+                mongoProfile = hostelServiceClient.createStudentProfileFromAuth(savedUser.getId(), request, normalizedEmail);
+                savedUser.setProfileStatus("ACTIVE");
+                savedUser = userRepository.save(savedUser);
+            } catch (Exception ex) {
+                log.error("Cross-DB error during /register for oracleUserId={}: MongoDB student creation failed ({}). Retaining PENDING_PROFILE for safe retry.",
+                        savedUser.getId(), ex.getMessage());
+            }
+        }
 
         Authentication authentication = authenticationManager.authenticate(
                 new UsernamePasswordAuthenticationToken(normalizedUsername, request.getPassword())
         );
 
-        String accessToken = jwtUtil.generateAccessToken(authentication);
-        String refreshTokenStr = jwtUtil.generateRefreshToken(user.getUsername());
+        List<String> roleNames = savedUser.getRoles().stream().map(Role::getName).collect(Collectors.toList());
+        String accessToken = jwtUtil.generateAccessToken(savedUser.getId(), savedUser.getUsername(), savedUser.getEmail(), roleNames);
+        if (accessToken == null) {
+            accessToken = jwtUtil.generateAccessToken(authentication);
+        }
+        String refreshTokenStr = jwtUtil.generateRefreshToken(savedUser.getUsername());
 
         refreshTokenRepository.save(RefreshToken.builder()
-                .username(user.getUsername())
+                .username(savedUser.getUsername())
                 .token(refreshTokenStr)
                 .expiryDate(Instant.now().plusMillis(604800000))
                 .revoked(false)
                 .build());
 
-        log.info("User registered successfully: {}", user.getUsername());
+        log.info("User registered successfully in Oracle: username={}, userId={}", savedUser.getUsername(), savedUser.getId());
 
-        return AuthResponse.builder()
+        AuthResponse.AuthResponseBuilder respBuilder = AuthResponse.builder()
                 .accessToken(accessToken)
                 .refreshToken(refreshTokenStr)
-                .userId(user.getId())
-                .username(user.getUsername())
-                .email(user.getEmail())
-                .fullName(user.getFullName())
-                .roles(user.getRoles().stream().map(Role::getName).collect(Collectors.toSet()))
-                .build();
+                .tokenType("Bearer")
+                .userId(savedUser.getId())
+                .oracleUserId(savedUser.getId())
+                .username(savedUser.getUsername())
+                .email(savedUser.getEmail())
+                .fullName(savedUser.getFullName())
+                .phone(savedUser.getPhone())
+                .role("student")
+                .roles(new HashSet<>(roleNames))
+                .createdBy(savedUser.getCreatedBy())
+                .profileStatus(savedUser.getProfileStatus());
+
+        if (mongoProfile != null) {
+            applyStudentProfileToAuthResponse(respBuilder, mongoProfile);
+        }
+        return respBuilder.build();
     }
 
     @Override
@@ -159,7 +201,11 @@ public class AuthServiceImpl implements AuthService {
                     .or(() -> userRepository.findFirstByUsernameIgnoreCaseOrEmailIgnoreCase(identifier, identifier))
                     .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
-            String accessToken = jwtUtil.generateAccessToken(authentication);
+            List<String> roleNames = user.getRoles().stream().map(Role::getName).collect(Collectors.toList());
+            String accessToken = jwtUtil.generateAccessToken(user.getId(), user.getUsername(), user.getEmail(), roleNames);
+            if (accessToken == null) {
+                accessToken = jwtUtil.generateAccessToken(authentication);
+            }
             String refreshTokenStr = jwtUtil.generateRefreshToken(user.getUsername());
 
             refreshTokenRepository.save(RefreshToken.builder()
@@ -169,12 +215,42 @@ public class AuthServiceImpl implements AuthService {
                     .revoked(false)
                     .build());
 
+            String primaryRole = roleNames.isEmpty() ? "student" : roleNames.get(0).replace("ROLE_", "").toLowerCase(Locale.ROOT);
+            AuthResponse.AuthResponseBuilder respBuilder = AuthResponse.builder()
+                    .accessToken(accessToken)
+                    .refreshToken(refreshTokenStr)
+                    .tokenType("Bearer")
+                    .userId(user.getId())
+                    .oracleUserId(user.getId())
+                    .username(user.getUsername())
+                    .email(user.getEmail())
+                    .fullName(user.getFullName())
+                    .phone(user.getPhone())
+                    .role(primaryRole)
+                    .roles(new HashSet<>(roleNames))
+                    .createdBy(user.getCreatedBy())
+                    .profileStatus(user.getProfileStatus());
+
+            if ("student".equalsIgnoreCase(primaryRole) && hostelServiceClient != null && hostelServiceClient.isConfigured()) {
+                Map<String, Object> mongoProfile = hostelServiceClient.getStudentProfileByOracleUserId(user.getId());
+                if (mongoProfile != null) {
+                    applyStudentProfileToAuthResponse(respBuilder, mongoProfile);
+                    respBuilder.profileMissing(false);
+                } else {
+                    log.error("Data consistency issue (Scenario E): Oracle student userId={} (username={}) has no linked MongoDB student profile.",
+                            user.getId(), user.getUsername());
+                    respBuilder.profileMissing(true);
+                    respBuilder.studentProfileError("Student profile not found for your account. Please contact your warden or administrator.");
+                }
+            }
+
             final String resolvedUsername = user.getUsername();
+            final String resolvedToken = accessToken;
             Runnable auditTask = () -> {
                 try {
                     userSessionRepository.save(UserSession.builder()
                             .username(resolvedUsername)
-                            .token(accessToken)
+                            .token(resolvedToken)
                             .ipAddress(ipAddress)
                             .userAgent(userAgent)
                             .loginTime(LocalDateTime.now())
@@ -199,17 +275,9 @@ public class AuthServiceImpl implements AuthService {
             }
 
             long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
-            log.info("PERF_LOGIN service=authentication-service user={} durationMs={}", user.getUsername(), durationMs);
+            log.info("PERF_LOGIN service=authentication-service user={} oracleUserId={} durationMs={}", user.getUsername(), user.getId(), durationMs);
 
-            return AuthResponse.builder()
-                    .accessToken(accessToken)
-                    .refreshToken(refreshTokenStr)
-                    .userId(user.getId())
-                    .username(user.getUsername())
-                    .email(user.getEmail())
-                    .fullName(user.getFullName())
-                    .roles(user.getRoles().stream().map(Role::getName).collect(Collectors.toSet()))
-                    .build();
+            return respBuilder.build();
         } catch (Exception e) {
             Runnable failTask = () -> {
                 try {
@@ -388,6 +456,8 @@ public class AuthServiceImpl implements AuthService {
                 .fullName(user.getFullName())
                 .phone(user.getPhone())
                 .active(user.isActive())
+                .createdBy(user.getCreatedBy())
+                .profileStatus(user.getProfileStatus())
                 .roles(user.getRoles().stream().map(Role::getName).collect(Collectors.toSet()))
                 .build();
     }
@@ -400,5 +470,209 @@ public class AuthServiceImpl implements AuthService {
     @Override
     public List<UserSession> getUserSessions(String username) {
         return userSessionRepository.findByUsernameAndActiveTrue(username);
+    }
+
+    @Override
+    @Transactional
+    public InternalUserResponse provisionStudentUser(InternalStudentProvisionRequest request) {
+        String normalizedEmail = request.getEmail() != null ? request.getEmail().trim().toLowerCase(Locale.ROOT) : "";
+        if (normalizedEmail.isEmpty() || !normalizedEmail.matches(EMAIL_REGEX)) {
+            throw new BadRequestException("A valid student email is required.");
+        }
+
+        Optional<User> existingOpt = userRepository.findByEmailIgnoreCase(normalizedEmail);
+        if (existingOpt.isPresent()) {
+            User existing = existingOpt.get();
+            if ("PENDING_PROFILE".equalsIgnoreCase(existing.getProfileStatus()) && "WARDEN".equalsIgnoreCase(existing.getCreatedBy())) {
+                log.info("Idempotent retry for warden-created Oracle account: email={}, oracleUserId={}", normalizedEmail, existing.getId());
+                return toInternalUserResponse(existing);
+            }
+            throw new DuplicateResourceException("A user with this email is already registered.");
+        }
+
+        String rawPass = request.getPassword() != null ? request.getPassword() : "";
+        if (rawPass.length() < 6) {
+            throw new BadRequestException("Password must be at least 6 characters.");
+        }
+
+        String requestedUsername = request.getUsername() != null ? request.getUsername().trim() : "";
+        String candidateUsername = requestedUsername.isBlank() ? normalizedEmail : requestedUsername;
+        if (Boolean.TRUE.equals(userRepository.existsByUsernameIgnoreCase(candidateUsername))) {
+            if (!requestedUsername.isBlank()) {
+                throw new DuplicateResourceException("Username already exists.");
+            }
+            candidateUsername = normalizedEmail.split("@")[0] + "_" + (System.currentTimeMillis() % 100000);
+        }
+
+        Role studentRole = roleRepository.findByName("ROLE_STUDENT")
+                .orElseGet(() -> roleRepository.save(Role.builder().name("ROLE_STUDENT").description("Student Role").build()));
+
+        User user = User.builder()
+                .username(candidateUsername)
+                .email(normalizedEmail)
+                .password(passwordEncoder.encode(rawPass))
+                .fullName(request.getFullName() != null && !request.getFullName().isBlank() ? request.getFullName().trim() : candidateUsername)
+                .phone(request.getPhone() != null ? request.getPhone().trim() : null)
+                .active(true)
+                .createdBy(request.getCreatedBy() != null && !request.getCreatedBy().isBlank() ? request.getCreatedBy().trim().toUpperCase(Locale.ROOT) : "WARDEN")
+                .profileStatus("PENDING_PROFILE")
+                .roles(Collections.singleton(studentRole))
+                .build();
+
+        User saved = userRepository.save(user);
+        if (saved == null) saved = user;
+        log.info("Provisioned Oracle student user: oracleUserId={}, email={}, profileStatus=PENDING_PROFILE", saved.getId(), saved.getEmail());
+        return toInternalUserResponse(saved);
+    }
+
+    @Override
+    @Transactional
+    public InternalUserResponse updateProfileStatus(Long userId, String status) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Oracle user not found: " + userId));
+        String normalized = (status != null && !status.isBlank()) ? status.trim().toUpperCase(Locale.ROOT) : "ACTIVE";
+        user.setProfileStatus(normalized);
+        if ("ACTIVE".equals(normalized)) {
+            user.setActive(true);
+        }
+        User saved = userRepository.save(user);
+        if (saved == null) saved = user;
+        if (cacheManager != null && cacheManager.getCache("userDetails") != null && saved.getUsername() != null) {
+            cacheManager.getCache("userDetails").evict(saved.getUsername().trim().toLowerCase(Locale.ROOT));
+        }
+        return toInternalUserResponse(saved);
+    }
+
+    @Override
+    @Transactional
+    public InternalUserResponse updateBasicUserInfo(Long userId, Map<String, String> updates) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Oracle user not found: " + userId));
+        if (updates != null) {
+            String fullName = updates.get("fullName");
+            if (fullName != null && !fullName.isBlank()) {
+                user.setFullName(fullName.trim());
+            }
+            String phone = updates.get("phone");
+            if (phone != null) {
+                user.setPhone(phone.trim());
+            }
+            String email = updates.get("email");
+            if (email != null && !email.isBlank()) {
+                String normEmail = email.trim().toLowerCase(Locale.ROOT);
+                if (!normEmail.matches(EMAIL_REGEX)) {
+                    throw new BadRequestException("Please enter a valid email address.");
+                }
+                if (!normEmail.equalsIgnoreCase(user.getEmail())) {
+                    userRepository.findByEmailIgnoreCase(normEmail).ifPresent(other -> {
+                        if (!Objects.equals(other.getId(), user.getId())) {
+                            throw new DuplicateResourceException("A user with this email is already registered.");
+                        }
+                    });
+                    user.setEmail(normEmail);
+                }
+            }
+        }
+        User saved = userRepository.save(user);
+        if (saved == null) saved = user;
+        if (cacheManager != null && cacheManager.getCache("userDetails") != null) {
+            if (saved.getUsername() != null) cacheManager.getCache("userDetails").evict(saved.getUsername().trim().toLowerCase(Locale.ROOT));
+            if (saved.getEmail() != null) cacheManager.getCache("userDetails").evict(saved.getEmail().trim().toLowerCase(Locale.ROOT));
+        }
+        return toInternalUserResponse(saved);
+    }
+
+    @Override
+    public InternalUserResponse lookupUserByIdentifier(String identifier) {
+        if (identifier == null || identifier.isBlank()) return null;
+        String safe = identifier.trim();
+        return userRepository.findFirstByUsernameIgnoreCaseOrEmailIgnoreCase(safe, safe)
+                .map(this::toInternalUserResponse)
+                .orElse(null);
+    }
+
+    @Override
+    @Transactional
+    public InternalUserResponse migrateLegacyUser(InternalStudentProvisionRequest request) {
+        String normalizedEmail = request.getEmail() != null ? request.getEmail().trim().toLowerCase(Locale.ROOT) : "";
+        if (normalizedEmail.isEmpty()) {
+            throw new BadRequestException("Email is required for legacy user migration.");
+        }
+        Optional<User> existing = userRepository.findByEmailIgnoreCase(normalizedEmail);
+        if (existing.isPresent()) {
+            // Never overwrite existing Oracle users or passwords
+            return toInternalUserResponse(existing.get());
+        }
+        String username = request.getUsername() != null && !request.getUsername().isBlank() ? request.getUsername().trim() : normalizedEmail;
+        if (Boolean.TRUE.equals(userRepository.existsByUsernameIgnoreCase(username))) {
+            username = normalizedEmail;
+        }
+        Role studentRole = roleRepository.findByName("ROLE_STUDENT")
+                .orElseGet(() -> roleRepository.save(Role.builder().name("ROLE_STUDENT").description("Student Role").build()));
+
+        String encodedPassword = (request.getPasswordHash() != null && request.getPasswordHash().startsWith("$2"))
+                ? request.getPasswordHash()
+                : passwordEncoder.encode(request.getPassword() != null && !request.getPassword().isBlank() ? request.getPassword() : UUID.randomUUID().toString());
+
+        User user = User.builder()
+                .username(username)
+                .email(normalizedEmail)
+                .password(encodedPassword)
+                .fullName(request.getFullName() != null && !request.getFullName().isBlank() ? request.getFullName().trim() : username)
+                .phone(request.getPhone() != null ? request.getPhone().trim() : null)
+                .active(true)
+                .createdBy(request.getCreatedBy() != null ? request.getCreatedBy() : "MIGRATION")
+                .profileStatus("ACTIVE")
+                .roles(Collections.singleton(studentRole))
+                .build();
+
+        User saved = userRepository.save(user);
+        if (saved == null) saved = user;
+        log.info("Migrated legacy student user non-destructively to Oracle: oracleUserId={}, email={}", saved.getId(), saved.getEmail());
+        return toInternalUserResponse(saved);
+    }
+
+    private InternalUserResponse toInternalUserResponse(User u) {
+        return InternalUserResponse.builder()
+                .userId(u.getId())
+                .username(u.getUsername())
+                .email(u.getEmail())
+                .fullName(u.getFullName())
+                .phone(u.getPhone())
+                .active(u.isActive())
+                .createdBy(u.getCreatedBy())
+                .profileStatus(u.getProfileStatus())
+                .roles(u.getRoles() != null ? u.getRoles().stream().map(Role::getName).collect(Collectors.toSet()) : Collections.emptySet())
+                .build();
+    }
+
+    private void applyStudentProfileToAuthResponse(AuthResponse.AuthResponseBuilder builder, Map<String, Object> profile) {
+        if (profile.get("id") != null) {
+            builder.studentId(String.valueOf(profile.get("id")));
+        }
+        if (profile.get("oracleUserId") instanceof Number n) {
+            builder.oracleUserId(n.longValue());
+        }
+        if (profile.get("fullName") != null && !String.valueOf(profile.get("fullName")).isBlank()) {
+            builder.fullName(String.valueOf(profile.get("fullName")));
+        }
+        if (profile.get("phone") != null && !String.valueOf(profile.get("phone")).isBlank()) {
+            builder.phone(String.valueOf(profile.get("phone")));
+        }
+        if (profile.get("rollNumber") != null) {
+            builder.rollNumber(String.valueOf(profile.get("rollNumber")));
+        }
+        if (profile.get("department") != null) {
+            builder.department(String.valueOf(profile.get("department")));
+        }
+        if (profile.get("yearOfStudy") instanceof Number y) {
+            builder.yearOfStudy(y.intValue());
+        }
+        if (profile.get("roomNumber") != null) {
+            builder.roomNumber(String.valueOf(profile.get("roomNumber")));
+        }
+        if (profile.get("hostelBlock") != null) {
+            builder.hostelBlock(String.valueOf(profile.get("hostelBlock")));
+        }
     }
 }

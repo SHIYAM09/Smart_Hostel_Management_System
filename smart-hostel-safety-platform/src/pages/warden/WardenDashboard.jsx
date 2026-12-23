@@ -31,13 +31,6 @@ import { Avatar } from "../../components/common/Avatar";
 import { Card, CardHeader, CardBody } from "../../components/common/Card";
 import { AnimatedCounter } from "../../components/common/AnimatedCounter";
 
-const FALLBACK_RESOURCES = [
-  { id: 1, name: "Water Supply Tank D", current: 8200, max: 10000, unit: "L", threshold: 9000, anomaly: false },
-  { id: 2, name: "Electricity Grid Block D", current: 1420, max: 1500, unit: "kWh", threshold: 1400, anomaly: true },
-  { id: 3, name: "Generator Diesel Level", current: 450, max: 500, unit: "L", threshold: 400, anomaly: true },
-  { id: 4, name: "Wi-Fi Bandwidth Usage", current: 650, max: 1000, unit: "GB", threshold: 850, anomaly: false },
-];
-
 export default function WardenDashboard({ onNav }) {
   const { students, rooms, attendance, complaints, visitors, messData, resources, utilityData, dashboardMetrics, refreshDashboard, refreshStudents, refreshRooms, refreshAttendance, refreshComplaints } = useHostel();
 
@@ -105,7 +98,7 @@ export default function WardenDashboard({ onNav }) {
       ];
     }
 
-    return FALLBACK_RESOURCES;
+    return [];
   }, [resources, latestUtility]);
 
   return (
@@ -166,11 +159,18 @@ export default function WardenDashboard({ onNav }) {
         </Card>
         <Card className="p-5">
           <div className="flex items-center justify-between mb-3"><h3 className="font-bold text-gray-900 text-sm">Utility Monitoring</h3><button onClick={()=>onNav("resources")} className="text-xs text-blue-600 font-semibold hover:text-blue-700 transition-colors">Details</button></div>
-          <div className="space-y-3">{displayResources.slice(0, 4).map(r=>{
-            const pctR=Math.round((r.current/r.max)*100),over=r.current>r.threshold;
-            const Icon=r.name.includes("Water")?Droplets:r.name.includes("Electricity")?Zap:r.name.includes("Generator")?Flame:Package;
-            return(<div key={r.id} className="flex items-center gap-3 transition-all hover:bg-gray-50 rounded-lg p-1"><div className={cls("w-7 h-7 rounded-lg flex items-center justify-center shrink-0",over?"bg-red-50":"bg-blue-50")}><Icon size={13} className={over?"text-red-500":"text-blue-500"}/></div><div className="flex-1 min-w-0"><div className="flex justify-between text-xs mb-1"><span className="font-semibold text-gray-700 truncate">{r.name}</span><span className={cls("font-bold",over?"text-red-600":"text-gray-600")}>{r.current} {r.unit}</span></div><div className="w-full bg-gray-100 rounded-full h-1.5"><div className={cls("h-full rounded-full transition-all duration-500",over?"bg-red-500":"bg-blue-500")} style={{width:`${Math.min(pctR,100)}%`}}/></div></div>{r.anomaly&&<span className="w-5 h-5 bg-red-500 text-white text-[9px] font-bold rounded-full flex items-center justify-center shrink-0 animate-pulse">!</span>}</div>);
-          })}</div>
+          <div className="space-y-3">{displayResources.length === 0 ? (
+            <div className="py-6 text-center bg-gray-50/80 rounded-xl border border-dashed border-gray-200">
+              <div className="text-xs font-semibold text-gray-600">No utility or resource records yet</div>
+              <div className="text-[10px] text-gray-400 mt-0.5">Recorded block resource metrics will appear here</div>
+            </div>
+          ) : (
+            displayResources.slice(0, 4).map(r=>{
+              const pctR=Math.round((r.current/r.max)*100),over=r.current>r.threshold;
+              const Icon=r.name.includes("Water")?Droplets:r.name.includes("Electricity")?Zap:r.name.includes("Generator")?Flame:Package;
+              return(<div key={r.id} className="flex items-center gap-3 transition-all hover:bg-gray-50 rounded-lg p-1"><div className={cls("w-7 h-7 rounded-lg flex items-center justify-center shrink-0",over?"bg-red-50":"bg-blue-50")}><Icon size={13} className={over?"text-red-500":"text-blue-500"}/></div><div className="flex-1 min-w-0"><div className="flex justify-between text-xs mb-1"><span className="font-semibold text-gray-700 truncate">{r.name}</span><span className={cls("font-bold",over?"text-red-600":"text-gray-600")}>{r.current} {r.unit}</span></div><div className="w-full bg-gray-100 rounded-full h-1.5"><div className={cls("h-full rounded-full transition-all duration-500",over?"bg-red-500":"bg-blue-500")} style={{width:`${Math.min(pctR,100)}%`}}/></div></div>{r.anomaly&&<span className="w-5 h-5 bg-red-500 text-white text-[9px] font-bold rounded-full flex items-center justify-center shrink-0 animate-pulse">!</span>}</div>);
+            })
+          )}</div>
         </Card>
       </div>
     </div>

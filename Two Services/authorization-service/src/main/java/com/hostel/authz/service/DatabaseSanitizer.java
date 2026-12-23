@@ -60,8 +60,28 @@ public class DatabaseSanitizer implements CommandLineRunner {
     private void ensurePerformanceIndexes() {
         if (mongoTemplate == null) return;
         try {
+            // Safely check duplicate oracleUserId before ensuring partial/sparse unique index
+            boolean hasDupOracleId = mongoTemplate.find(
+                    new org.springframework.data.mongodb.core.query.Query(
+                            org.springframework.data.mongodb.core.query.Criteria.where("oracleUserId").ne(null)),
+                    Student.class).stream()
+                    .map(Student::getOracleUserId)
+                    .collect(java.util.stream.Collectors.groupingBy(java.util.function.Function.identity(), java.util.stream.Collectors.counting()))
+                    .values().stream().anyMatch(c -> c > 1);
+            if (!hasDupOracleId) {
+                mongoTemplate.indexOps(Student.class).ensureIndex(
+                        new org.springframework.data.mongodb.core.index.Index()
+                                .on("oracleUserId", org.springframework.data.domain.Sort.Direction.ASC)
+                                .unique()
+                                .sparse());
+            } else {
+                log.warn("Duplicate Student.oracleUserId values detected; run admin reconciliation before enforcing unique oracleUserId index.");
+            }
             mongoTemplate.indexOps(Student.class).ensureIndex(
                     new org.springframework.data.mongodb.core.index.Index().on("authUserId", org.springframework.data.domain.Sort.Direction.ASC));
+            mongoTemplate.indexOps(com.hostel.authz.entity.Attendance.class).ensureIndex(
+                    new org.springframework.data.mongodb.core.index.Index().on("studentId", org.springframework.data.domain.Sort.Direction.ASC)
+                            .on("attendanceDate", org.springframework.data.domain.Sort.Direction.DESC));
             mongoTemplate.indexOps(com.hostel.authz.entity.Complaint.class).ensureIndex(
                     new org.springframework.data.mongodb.core.index.Index().on("studentId", org.springframework.data.domain.Sort.Direction.ASC)
                             .on("status", org.springframework.data.domain.Sort.Direction.ASC)
@@ -73,6 +93,9 @@ public class DatabaseSanitizer implements CommandLineRunner {
             mongoTemplate.indexOps(com.hostel.authz.entity.Visitor.class).ensureIndex(
                     new org.springframework.data.mongodb.core.index.Index().on("studentId", org.springframework.data.domain.Sort.Direction.ASC)
                             .on("status", org.springframework.data.domain.Sort.Direction.ASC));
+            mongoTemplate.indexOps(com.hostel.authz.entity.VisitorLog.class).ensureIndex(
+                    new org.springframework.data.mongodb.core.index.Index().on("studentId", org.springframework.data.domain.Sort.Direction.ASC)
+                            .on("logDate", org.springframework.data.domain.Sort.Direction.DESC));
         } catch (Exception e) {
             log.debug("Deferred MongoDB index ensure skipped: {}", e.getMessage());
         }

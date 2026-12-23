@@ -70,6 +70,10 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             Claims claims = jwtUtil.parseClaimsIfValid(jwt);
             if (claims != null && !isTokenBlacklistedCached(jwt)) {
                 String username = claims.getSubject();
+                Object userIdClaim = claims.get("userId");
+                Long oracleUserId = userIdClaim instanceof Number n ? n.longValue() : null;
+                String emailClaim = claims.get("email") != null ? String.valueOf(claims.get("email")) : null;
+
                 @SuppressWarnings("unchecked")
                 List<String> roles = claims.get("roles", List.class);
                 if (roles == null) {
@@ -88,7 +92,8 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
                 UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
                         username, null, authorities);
-                authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+                Object webDetails = new WebAuthenticationDetailsSource().buildDetails(request);
+                authentication.setDetails(new AuthenticatedUserDetails(oracleUserId, username, emailClaim, webDetails));
 
                 SecurityContextHolder.getContext().setAuthentication(authentication);
             }

@@ -8,7 +8,9 @@ import java.util.HashSet;
 import java.util.Set;
 
 @Entity
-@Table(name = "USERS")
+@Table(name = "USERS", indexes = {
+    @Index(name = "IDX_USERS_PROFILE_STATUS", columnList = "PROFILE_STATUS")
+})
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -37,6 +39,12 @@ public class User {
     @Builder.Default
     @Column(nullable = false)
     private boolean active = true;
+
+    @Column(name = "CREATED_BY", length = 30)
+    private String createdBy;
+
+    @Column(name = "PROFILE_STATUS", length = 30)
+    private String profileStatus;
 
     @Column(name = "RESET_TOKEN", length = 255)
     private String resetToken;
